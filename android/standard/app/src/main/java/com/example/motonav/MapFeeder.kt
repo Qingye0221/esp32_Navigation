@@ -587,7 +587,23 @@ object MapFeeder {
             if (serial == requestSerial && !routeOnly() && bytes == null && src == SRC_AMAP && c != null && !sat) {
                 try {
                     val cached=if (offlineNode!=null && rasterHalf <= HALF) offline?.read(offlineNode) ?: offline?.readBase(offlineNode) else null
-                    val r = if (cached!=null) RasterResult(cached,0,0,null,null) else {
+                    val r = if (cached!=null) {
+                        if (!routeOnly() && RasterPacket.isBuilding(cached)) {
+                            try {
+                                val bld3d = Building3DExtractor.extractFromRasterPacket(cached, lastRouteXY, reqCx, reqCy)
+                                if (bld3d != null) {
+                                    handler.post {
+                                        if (serial != requestSerial || routeOnly()) return@post
+                                        bld3dId = (bld3dId + 1) and 0xFF
+                                        bld3dBytes = bld3d
+                                        bld3dAcked = false
+                                        sendBld3d()
+                                    }
+                                }
+                            } catch (_: Exception) {}
+                        }
+                        RasterResult(cached,0,0,null,null)
+                    } else {
                         capturing = true
                         try {
                             val allowBld = buildingMode()

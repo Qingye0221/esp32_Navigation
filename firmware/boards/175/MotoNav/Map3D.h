@@ -398,7 +398,7 @@ void drawBuildings3D() {
   const float maxViewD = 650.0f / cam3d.sc;
   const float maxLatR  = 420.0f / cam3d.sc;
 
-  Bld3DSortEntry vis[48];
+  Bld3DSortEntry vis[64];
   int visN = 0;
 
   for (int i = 0; i < bld3dN; i++) {
@@ -407,13 +407,12 @@ void drawBuildings3D() {
     float my = bld3dOy + 0.5f * (it.miny + it.maxy);
     float rx, ry;
     cam3d.worldToCam(mx, my, rx, ry);
-    // 避让车辆后方（车辆与摄像头之间）及紧邻车头正前方狭道的高楼，防止转弯时遮挡镜头视野
-    if (ry < 12.0f) continue;
-    if (ry < 28.0f && fabsf(rx) < 48.0f) continue;
+    // 仅避让车辆后方（车辆与摄像头之间）的高楼，保留车头前方的临街建筑
+    if (ry < 2.0f) continue;
     float D = (ry + camBack) * cam3d.cosP + cam3d.camHeight * cam3d.sinP;
     if (D < cam3d.nearZ + 6.0f || D > maxViewD) continue;
     if (fabsf(rx) > maxLatR) continue;
-    if (visN < 48) {
+    if (visN < 64) {
       vis[visN++] = {(uint16_t)i, D};
     } else {
       // 替换最远的一栋（优先保留近处）
