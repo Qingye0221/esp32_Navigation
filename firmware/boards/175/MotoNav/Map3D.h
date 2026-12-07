@@ -83,42 +83,61 @@ void parseBld3D(const uint8_t *p, uint32_t len) {
   bld3dValid = true;
 }
 
-// ================= 2.5D 透视相机 =================
+// ================= 标准物理 3D 针孔追尾相机 =================
 struct Cam3D {
   float cx, cy, sc, cs, sn;
-  float horizonY;
-  float py3d;
-  float camH;
-  float camD;
-  float cosP;
+  float pitchDeg;
+  float tiltT;
+  float bldgScale;
   float camF;
-  float nearD;
+  float py3d;
+  float sinP;
+  float cosP;
+  float camDist;
+  float camBack;
+  float camHeight;
+  float horizonY;
+  float nearZ;
+  float localScale;
 
-  void setup(float _cx, float _cy, float _sc, float _cs, float _sn) {
+  void setup(float _cx, float _cy, float _sc, float _cs, float _sn, float _pitchDeg) {
     cx = _cx; cy = _cy; sc = _sc; cs = _cs; sn = _sn;
-    horizonY = (LCD_HEIGHT > 300) ? 74.0f : (LCD_HEIGHT * 0.16f);
-    py3d     = (LCD_HEIGHT > 300) ? 296.0f : (LCD_HEIGHT * 0.64f);
-    camH     = 56.0f / sc;
-    camD     = 78.0f / sc;
-    cosP     = 0.88f;
-    camF     = (py3d - horizonY) * camD / camH;
-    nearD    = 12.0f / sc;
+    pitchDeg  = constrain(_pitchDeg, 20.0f, 90.0f);
+    tiltT     = constrain((90.0f - pitchDeg) / 70.0f, 0.0f, 1.0f);
+    camF      = (LCD_HEIGHT > 300) ? 360.0f : (LCD_HEIGHT * 0.78f);
+    float basePy = (LCD_HEIGHT > 300) ? (float)MAP_PY : (LCD_HEIGHT * 0.56f);
+    float lowPy  = (LCD_HEIGHT > 300) ? 316.0f : (LCD_HEIGHT * 0.68f);
+    py3d      = basePy + (lowPy - basePy) * tiltT;
+    float pRad = pitchDeg * ((float)M_PI / 180.0f);
+    sinP      = sinf(pRad);
+    cosP      = cosf(pRad);
+    float zoomBoost = 1.0f + 1.60f * tiltT * tiltT;
+    localScale = sc * zoomBoost;
+    camDist   = camF / localScale;
+    camBack   = camDist * cosP;
+    camHeight = camDist * sinP;
+    horizonY  = py3d - camF * (sinP / fmaxf(cosP, 0.001f));
+    nearZ     = fmaxf(8.0f, camDist * 0.08f);
+    bldgScale = 1.45f * sinf(tiltT * 1.5707963f);
   }
 
-  // 世界坐标 (wx, wy) -> 相机平面坐标 (rx 右, ry 前)
+  // 世界坐标 (wx, wy) -> 车头平面坐标 (rx 右, ry 前)
   inline void worldToCam(float wx, float wy, float &rx, float &ry) const {
     float dx = wx - cx, dy = wy - cy;
     rx = dx * cs - dy * sn;
     ry = dx * sn + dy * cs;
   }
 
-  // 相机平面坐标 (rx, ry) + 高度 z(米) -> 屏幕坐标 (sx, sy) 与透视比例 s
+  // 车头平面坐标 (rx, ry) + 高度 z(米) -> 屏幕坐标 (sx, sy) 与透视比例 s
   inline bool projectCam(float rx, float ry, float z, float &sx, float &sy, float &sOut) const {
-    float D = camD + ry * cosP;
-    if (D < nearD) return false;
-    float s = camF / D;
+    float vy = ry + camBack;
+    float vz = z - camHeight;
+    float zc = vy * cosP - vz * sinP;
+    if (zc < nearZ) return false;
+    float yc = vy * sinP + vz * cosP;
+    float s = camF / zc;
     sx = CX + rx * s;
-    sy = horizonY + (camH - z) * s;
+    sy = py3d - yc * s;
     sOut = s;
     return true;
   }
@@ -129,33 +148,35 @@ struct Cam3D {
     return projectCam(rx, ry, z, sx, sy, sOut);
   }
 
-  // 对跨越近裁剪面 D == nearD 的地面线段做精确裁剪并投影
+  // 对跨越近裁剪面 zc == nearZ 的地面线段 (z=0) 做精确裁剪并投影
   inline bool clipAndProjectWorldSeg(float wx0, float wy0, float wx1, float wy1,
                                      float &sx0, float &sy0, float &s0,
                                      float &sx1, float &sy1, float &s1) const {
     float rx0, ry0, rx1, ry1;
     worldToCam(wx0, wy0, rx0, ry0);
     worldToCam(wx1, wy1, rx1, ry1);
-    float D0 = camD + ry0 * cosP;
-    float D1 = camD + ry1 * cosP;
-    if (D0 < nearD && D1 < nearD) return false;
-    if (D0 < nearD) {
-      float t = (nearD - D0) / (D1 - D0);
+    float zc0 = (ry0 + camBack) * cosP + camHeight * sinP;
+    float zc1 = (ry1 + camBack) * cosP + camHeight * sinP;
+    if (zc0 < nearZ && zc1 < nearZ) return false;
+    if (zc0 < nearZ) {
+      float t = (nearZ - zc0) / (zc1 - zc0);
       rx0 += (rx1 - rx0) * t;
       ry0 += (ry1 - ry0) * t;
-      D0 = nearD;
-    } else if (D1 < nearD) {
-      float t = (nearD - D1) / (D0 - D1);
+      zc0 = nearZ;
+    } else if (zc1 < nearZ) {
+      float t = (nearZ - zc1) / (zc0 - zc1);
       rx1 += (rx0 - rx1) * t;
       ry1 += (ry0 - ry1) * t;
-      D1 = nearD;
+      zc1 = nearZ;
     }
-    s0 = camF / D0;
+    float yc0 = (ry0 + camBack) * sinP - camHeight * cosP;
+    float yc1 = (ry1 + camBack) * sinP - camHeight * cosP;
+    s0 = camF / zc0;
     sx0 = CX + rx0 * s0;
-    sy0 = horizonY + camH * s0;
-    s1 = camF / D1;
+    sy0 = py3d - yc0 * s0;
+    s1 = camF / zc1;
     sx1 = CX + rx1 * s1;
-    sy1 = horizonY + camH * s1;
+    sy1 = py3d - yc1 * s1;
     return true;
   }
 };
@@ -164,21 +185,23 @@ static Cam3D cam3d;
 
 // ================= 2.5D 透视底图光栅化（双核并行） =================
 __attribute__((optimize("O3")))
-void raster3DRows(int y0, int y1, int) {
+void raster3DRows(int y0, int y1, int step) {
   uint16_t *fb = RM.fb;
   const uint16_t *pal = RM.pal;
   if (!fb) return;
+  if (step < 1) step = 1;
 
   const float R = CX - 2.0f;
   const float horY = cam3d.horizonY;
   const int   horYi = (int)horY;
   const float invMpp = 1.0f / rasMpp;
-  const float cosP = cam3d.cosP;
+  const float sinP = cam3d.sinP, cosP = cam3d.cosP;
   const float cx = cam3d.cx, cy = cam3d.cy;
   const float cs = cam3d.cs, sn = cam3d.sn;
-  const float camH = cam3d.camH, camD = cam3d.camD, camF = cam3d.camF;
+  const float camH = cam3d.camHeight, camBack = cam3d.camBack, camF = cam3d.camF, py3d = cam3d.py3d;
 
-  const bool canUseBack = rasterBackValid && (rasterBackHeader.frame == rasterFrame);
+  const bool useVice = rasterViceValid && (rasterVice != nullptr);
+  const bool canUseBack = !useVice && rasterBackValid && (rasterBackHeader.frame == rasterFrame);
   int32_t backDx = 0, backDy = 0;
   if (canUseBack) {
     backDx = rasX0 - rasterBackHeader.x0;
@@ -187,13 +210,28 @@ void raster3DRows(int y0, int y1, int) {
   const int32_t fBW = rasBW;
   const int32_t fLimU = rasW - 2, fLimV = rasH - 2;
   const uint8_t *fBuf = rasterBuf;
+  const uint16_t *vBuf = rasterVice;
 
-  // 对齐经典原版的天空与雾效配色
-  const uint16_t skyTop = nightOn ? 0x0842 : 0x9E5E;
-  const uint16_t skyBot = nightOn ? 0x18E5 : 0xEF7F;
+  // 多主题对齐的天空与雾效配色
+  uint16_t skyTop, skyBot;
+  const int st = styleIdx();
+  if (st == 0) { // 经典原版
+    skyTop = nightOn ? 0x0842 : 0x9E5E;
+    skyBot = nightOn ? 0x18E5 : 0xEF7F;
+  } else if (st == 1) { // 罪恶都市
+    skyTop = nightOn ? 0x1805 : 0xD41B;
+    skyBot = nightOn ? 0x386B : 0xF5B9;
+  } else if (st == 5) { // 极简黑白
+    skyTop = nightOn ? 0x0841 : 0xDEFB;
+    skyBot = nightOn ? 0x18C3 : 0xF7DF;
+  } else {
+    skyTop = nightOn ? 0x0841 : blendF(TH.block, C_WHITE, 120);
+    skyBot = nightOn ? blendF(TH.block, C_BLACK, 120) : TH.block;
+  }
   const uint16_t fogCol = skyBot;
+  const float fogSpan = 42.0f * cam3d.tiltT;
 
-  for (int y = y0; y < y1; y++) {
+  for (int y = y0; y < y1; y += step) {
     if (y < 0 || y >= LCD_HEIGHT) continue;
     float dyc = y + 0.5f - CX;
     if (fabsf(dyc) >= R) continue;
@@ -201,7 +239,7 @@ void raster3DRows(int y0, int y1, int) {
     int xa = max(0, (int)(CX - half)), xb = min(LCD_WIDTH - 1, (int)(CX + half));
     uint16_t *row = fb + y * LCD_WIDTH;
 
-    if (y <= horYi) {
+    if (horYi >= 0 && y <= horYi) {
       int alpha = (horYi > 0) ? (y * 255 / horYi) : 255;
       if (alpha < 0) alpha = 0; else if (alpha > 255) alpha = 255;
       uint16_t skyC = blendF(skyTop, skyBot, (uint8_t)alpha);
@@ -210,9 +248,16 @@ void raster3DRows(int y0, int y1, int) {
     }
 
     float dyh = (y + 0.5f) - horY;
-    float D = camH * camF / dyh;
-    float ry = (D - camD) / cosP;
-    float mppRow = D / camF;
+    float uy = (py3d - (y + 0.5f)) / camF;
+    float denom = sinP - uy * cosP;
+    if (denom <= 1e-4f) {
+      for (int x = xa; x <= xb; x++) row[x] = fogCol;
+      continue;
+    }
+    float vy = camH * (cosP + uy * sinP) / denom;
+    float ry = vy - camBack;
+    float zc = vy * cosP + camH * sinP;
+    float mppRow = zc / camF;
 
     float rx0 = (xa + 0.5f - CX) * mppRow;
     float dx0 = rx0 * cs + ry * sn;
@@ -229,15 +274,22 @@ void raster3DRows(int y0, int y1, int) {
 
     bool useBilinear = (dyh > 56.0f);
     int fogAlpha = 0;
-    if (dyh < 42.0f) {
-      fogAlpha = (int)((42.0f - dyh) * (230.0f / 42.0f));
+    if (fogSpan > 1.0f && dyh < fogSpan) {
+      fogAlpha = (int)((fogSpan - dyh) * (230.0f / fogSpan));
       if (fogAlpha > 230) fogAlpha = 230;
     }
 
     for (int x = xa; x <= xb; x++) {
       int32_t ui = U >> 16, vi = V >> 16;
       uint16_t col;
-      if (useBilinear && (uint32_t)ui < (uint32_t)fLimU && (uint32_t)vi < (uint32_t)fLimV) {
+      if (useVice) {
+        if ((uint32_t)ui < (uint32_t)rasW && (uint32_t)vi < (uint32_t)rasH) {
+          uint32_t k = ((uint32_t)((vi >> 4) * fBW + (ui >> 4)) << 8) | ((vi & 15) << 4) | (ui & 15);
+          col = pal[(vBuf[k] >> 14) & 3];
+        } else {
+          col = pal[0];
+        }
+      } else if (useBilinear && (uint32_t)ui < (uint32_t)fLimU && (uint32_t)vi < (uint32_t)fLimV) {
         uint32_t k00 = ((uint32_t)((vi >> 4) * fBW + (ui >> 4)) << 8) | ((vi & 15) << 4) | (ui & 15);
         uint32_t k10 = ((ui & 15) != 15) ? k00 + 1 : k00 + 241;
         uint32_t k01 = ((vi & 15) != 15) ? k00 + 16 : k00 + (uint32_t)fBW * 256 - 240;
@@ -288,7 +340,7 @@ static inline void fillConvexPoly3D(uint16_t *fb, const float *xs, const float *
     if (ys[i] < ymin) ymin = ys[i];
     if (ys[i] > ymax) ymax = ys[i];
   }
-  int y0 = max((int)cam3d.horizonY + 1, (int)ceilf(ymin - 0.5f));
+  int y0 = max(0, (int)ceilf(ymin - 0.5f));
   int y1 = min(LCD_HEIGHT - 1, (int)floorf(ymax - 0.5f));
   if (y0 > y1) return;
 
@@ -338,11 +390,12 @@ struct Bld3DSortEntry {
 __attribute__((optimize("O3")))
 void drawBuildings3D() {
   if (!bld3dValid || bld3dFrame != posFrame || bld3dN <= 0 || !bld3dItems || !bld3dVerts) return;
+  if (cam3d.bldgScale < 0.04f) return;
   uint16_t *fb = gfx->getFramebuffer();
   if (!fb) return;
 
-  const float camZDist = cam3d.camD / cam3d.cosP; // 相机在相机坐标系中的 Y = -camZDist
-  const float maxViewD = 620.0f / cam3d.sc;
+  const float camBack = cam3d.camBack;
+  const float maxViewD = 650.0f / cam3d.sc;
   const float maxLatR  = 420.0f / cam3d.sc;
 
   Bld3DSortEntry vis[48];
@@ -354,8 +407,11 @@ void drawBuildings3D() {
     float my = bld3dOy + 0.5f * (it.miny + it.maxy);
     float rx, ry;
     cam3d.worldToCam(mx, my, rx, ry);
-    float D = cam3d.camD + ry * cam3d.cosP;
-    if (D < cam3d.nearD + 8.0f || D > maxViewD) continue;
+    // 避让车辆后方（车辆与摄像头之间）及紧邻车头正前方狭道的高楼，防止转弯时遮挡镜头视野
+    if (ry < 12.0f) continue;
+    if (ry < 28.0f && fabsf(rx) < 48.0f) continue;
+    float D = (ry + camBack) * cam3d.cosP + cam3d.camHeight * cam3d.sinP;
+    if (D < cam3d.nearZ + 6.0f || D > maxViewD) continue;
     if (fabsf(rx) > maxLatR) continue;
     if (visN < 48) {
       vis[visN++] = {(uint16_t)i, D};
@@ -379,11 +435,30 @@ void drawBuildings3D() {
     vis[j + 1] = key;
   }
 
-  // 经典原版对齐配色（日间 / 夜间）
-  const uint16_t roofCol   = nightOn ? 0x2965 : 0xF7BE;
-  const uint16_t wallLight = nightOn ? 0x2124 : 0xCE79;
-  const uint16_t wallDark  = nightOn ? 0x10A3 : 0x9CF3;
-  const uint16_t edgeCol   = nightOn ? 0x4A69 : 0xAD55;
+  // 多主题对齐配色（日间 / 夜间）
+  uint16_t roofCol, wallLight, wallDark, edgeCol;
+  const int st = styleIdx();
+  if (st == 0) { // 经典原版
+    roofCol   = nightOn ? 0x2965 : 0xF7BE;
+    wallLight = nightOn ? 0x2124 : 0xCE79;
+    wallDark  = nightOn ? 0x10A3 : 0x9CF3;
+    edgeCol   = nightOn ? 0x4A69 : 0xAD55;
+  } else if (st == 1) { // 罪恶都市
+    roofCol   = nightOn ? 0x390C : 0xF73B;
+    wallLight = nightOn ? 0x28A9 : 0xD5B6;
+    wallDark  = nightOn ? 0x1846 : 0x9C32;
+    edgeCol   = nightOn ? 0x78EC : 0xF258;
+  } else if (st == 5) { // 极简黑白
+    roofCol   = nightOn ? 0x3186 : 0xFFFF;
+    wallLight = nightOn ? 0x2104 : 0xD6BA;
+    wallDark  = nightOn ? 0x1082 : 0xA514;
+    edgeCol   = nightOn ? 0x528A : 0x8410;
+  } else {
+    roofCol   = blendF(TH.block, TH.road, 64);
+    wallLight = blendF(TH.block, TH.road, 128);
+    wallDark  = blendF(TH.block, TH.road, 180);
+    edgeCol   = TH.road;
+  }
 
   float bx[8], by[8], tx[8], ty[8];
   float crx[8], cry[8];
@@ -392,7 +467,8 @@ void drawBuildings3D() {
     const Bld3DItem &it = bld3dItems[vis[vi].idx];
     int nv = it.nVerts;
     if (nv < 3 || nv > 8) continue;
-    float h = (float)it.heightM;
+    float h = (float)it.heightM * cam3d.bldgScale;
+    if (h < 1.0f) continue;
     bool ok = true;
     for (int k = 0; k < nv; k++) {
       float wx = (float)(bld3dOx + bld3dVerts[2 * (it.vOffset + k)]);
@@ -415,8 +491,8 @@ void drawBuildings3D() {
       float nx = ey, ny = -ex;
       float mx = 0.5f * (crx[k] + crx[kn]);
       float my = 0.5f * (cry[k] + cry[kn]);
-      // 从面中心指向相机 (0, -camZDist) 的向量点积
-      if (nx * (0.0f - mx) + ny * (-camZDist - my) <= 0.0f) continue;
+      // 从面中心指向相机水平投影 (0, -camBack) 的向量点积
+      if (nx * (0.0f - mx) + ny * (-camBack - my) <= 0.0f) continue;
 
       float qx[4] = {bx[k], bx[kn], tx[kn], tx[k]};
       float qy[4] = {by[k], by[kn], ty[kn], ty[k]};
@@ -425,13 +501,11 @@ void drawBuildings3D() {
       fillConvexPoly3D(fb, qx, qy, 4, sunny ? wallLight : wallDark);
     }
 
-    // 2. 绘制屋顶平面与细描边
+    // 2. 绘制屋顶平面与细描边（允许高楼屋顶突破地平线）
     fillConvexPoly3D(fb, tx, ty, nv, roofCol);
     for (int k = 0; k < nv; k++) {
       int kn = (k + 1 == nv) ? 0 : k + 1;
-      if (ty[k] > cam3d.horizonY && ty[kn] > cam3d.horizonY) {
-        drawLine3DClip((int)tx[k], (int)ty[k], (int)tx[kn], (int)ty[kn], edgeCol);
-      }
+      drawLine3DClip((int)tx[k], (int)ty[k], (int)tx[kn], (int)ty[kn], edgeCol);
     }
   }
 }
@@ -444,8 +518,8 @@ static inline void drawSeg3D(float wx0, float wy0, float wx1, float wy1,
   if ((sx0 < -20 && sx1 < -20) || (sx0 > LCD_WIDTH + 20 && sx1 > LCD_WIDTH + 20)) return;
   if ((sy0 < -20 && sy1 < -20) || (sy0 > LCD_HEIGHT + 20 && sy1 > LCD_HEIGHT + 20)) return;
 
-  float k0 = constrain(s0 / cam3d.sc, 0.30f, 1.55f);
-  float k1 = constrain(s1 / cam3d.sc, 0.30f, 1.55f);
+  float k0 = constrain(s0 / cam3d.localScale, 0.30f, 1.65f);
+  float k1 = constrain(s1 / cam3d.localScale, 0.30f, 1.65f);
   float r0 = fmaxf(1.2f, 0.5f * wBase * k0);
   float r1 = fmaxf(1.2f, 0.5f * wBase * k1);
 
@@ -558,7 +632,7 @@ void drawMapLights3D() {
     first = false;
     float ex = px - CX, ey = py - CX;
     if (ex * ex + ey * ey > 196.0f * 196.0f) continue;
-    float scale = constrain(s / cam3d.sc, 0.55f, 1.15f);
+    float scale = constrain(s / cam3d.localScale, 0.55f, 1.15f);
     float lh = 30.0f * scale;
     drawTrafficLight(px, py - lh * 0.55f, lh);
     obsAdd(px - 9, py - lh - 4, px + 9, py);

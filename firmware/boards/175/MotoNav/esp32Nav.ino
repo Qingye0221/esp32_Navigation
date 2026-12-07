@@ -421,6 +421,9 @@ void setup() {
     if (themeIdx < 0 || themeIdx >= THEME_N) themeIdx = 1;
     userMapScale = pr.getFloat("mapzoom", 0.7f);
     if (userMapScale < 0.2f || userMapScale > 1.0f || isnan(userMapScale)) userMapScale = 0.7f;
+    userMapPitch = pr.getFloat("mappitch", 90.0f);
+    if (userMapPitch < 20.0f || userMapPitch > 90.0f || isnan(userMapPitch)) userMapPitch = 90.0f;
+    viewPitch = userMapPitch;
     int savedBright = constrain(pr.getInt("brightness", 200), 5, 255);
     pr.end();
     if (qspiMHz != 40 && qspiMHz != 60 && qspiMHz != 80) qspiMHz = 40;
@@ -602,6 +605,11 @@ void loop() {
   if (hidMusicMode && appleMedia.available && millis() - mediaDrawAt >= 1000) { mediaDrawAt = millis(); musicDirty = true; }
   saveRotIfDue();                                      // v6.4
   saveMapZoomIfDue();
+  if (mapPitchSaveAt && millis() >= mapPitchSaveAt) {
+    mapPitchSaveAt = 0;
+    Preferences pr;
+    if (pr.begin("motonav", false)) { pr.putFloat("mappitch", userMapPitch); pr.end(); }
+  }
   // v6.5 连上 60 秒还没通过验证（不是自己的手机）：断开，让自己的手机能连
 #if defined(CONFIG_NIMBLE_ENABLED)
   if (bleConnected && !bleAuthed && bleConnHandle != 0xFFFF && millis() - bleConnAt > AUTH_TIMEOUT_MS) {

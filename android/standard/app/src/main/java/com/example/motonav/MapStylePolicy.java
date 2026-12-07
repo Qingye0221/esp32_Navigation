@@ -4,13 +4,11 @@ package com.example.motonav;
 public final class MapStylePolicy {
     public static final int ORIGINAL = 0, VICE_CITY = 1, MINIMAL = 5;
     public static final int DRAGON_RADAR = 11;
-    public static final int VIEW_3D = 12;
     private MapStylePolicy() {}
-    public static boolean isValid(int theme) { return theme==ORIGINAL || theme==VICE_CITY || theme==MINIMAL || theme==DRAGON_RADAR || theme==VIEW_3D; }
+    public static boolean isValid(int theme) { return theme==ORIGINAL || theme==VICE_CITY || theme==MINIMAL || theme==DRAGON_RADAR; }
     public static int normalize(int theme) { return isValid(theme) ? theme : VICE_CITY; }
     public static String cacheKey(int theme, boolean buildings) {
         if(theme==ORIGINAL)return "amap-original-v1";
-        if(theme==VIEW_3D)return "amap-3d-v1";
         if(theme==MINIMAL)return "amap-minimal-v2";
         return buildings ? "amap-buildings-v1" : "amap-sdk-v3";
     }

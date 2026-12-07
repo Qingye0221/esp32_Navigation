@@ -202,6 +202,16 @@ uint32_t lastMapTapAt = 0;           // 保留兼容
 int16_t lastMapTapX = 0, lastMapTapY = 0;
 unsigned long mapZoomSaveAt = 0;     // 缩放保存到 NVS 的延迟时间
 
+// ===== 地图左侧边缘滑动调节 2D/3D 俯仰视角 (30° 3D ~ 90° 2D俯视) =====
+float userMapPitch = 90.0f;          // 目标俯仰角（度）：90° = 俯视 2D，30° = 低角度 3D
+float viewPitch = 90.0f;             // 当前平滑后的俯仰角
+bool mapPitchActive = false;         // 是否正在左侧边缘滑动调节视角
+uint32_t mapPitchHintUntil = 0;      // 视角提示卡片显示截止时间
+uint32_t mapPitchBtnUntil = 0;       // 2D/3D 按钮显示截止时间（操作后或刚进入导航时显示10s）
+int16_t mapPitchStartY = 0;          // 滑动初始 Y
+float mapPitchStartDeg = 90.0f;      // 滑动初始角度
+unsigned long mapPitchSaveAt = 0;    // 视角保存到 NVS 的延迟时间
+
 // ===== 车速分段自适应缩放 =====
 // <40km/h: 1.0x | 40-60km/h: 0.8x | 60-80km/h: 0.6x | 80-100km/h: 0.4x | >=100km/h: 0.2x
 int currentSpeedZone = -1;           // 当前速度区间 (-1: 未初始化, 0: <40, 1: 40-60, 2: 60-80, 3: 80-100, 4: >=100)

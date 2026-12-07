@@ -88,13 +88,13 @@ object AmapSdkRaster {
             if(!different)throw IOException("高德返回纯色图片，保留当前底图")
             if(satellite)return SatelliteRaster.encode(f,cx,cy,half,raw,shouldCancel)
             // Each style starts from the captured SDK pixels, never another style's output.
-            if(style==MapStylePolicy.ORIGINAL || style==MapStylePolicy.MINIMAL || style==MapStylePolicy.VIEW_3D) {
+            if(style==MapStylePolicy.ORIGINAL || style==MapStylePolicy.MINIMAL) {
                 val mask=if(style==MapStylePolicy.MINIMAL)MinimalRoadRaster.indices(raw,n)else null
-                val bytes=if(style==MapStylePolicy.ORIGINAL || style==MapStylePolicy.VIEW_3D)OriginalRaster.encode(f,x0,y0,n,raw,shouldCancel,mmPerPx)
+                val bytes=if(style==MapStylePolicy.ORIGINAL)OriginalRaster.encode(f,x0,y0,n,raw,shouldCancel,mmPerPx)
                     else MapGeo.encodeRaster(f.id,x0,y0,n,n,mmPerPx,mask!!)
                 if(!RasterPacket.valid(bytes,f.id,x0,y0))throw IOException("独立风格地图包不完整")
                 onBaseReady?.invoke(bytes)
-                if(style==MapStylePolicy.VIEW_3D && half <= 1200.0 && onBuildings3DReady != null) {
+                if(half <= 1200.0 && onBuildings3DReady != null) {
                     try {
                         val roofs=raw.clone()
                         for(ty in 0..1)for(tx in 0..1) {
@@ -208,6 +208,12 @@ object AmapSdkRaster {
                 catch(_: OutOfMemoryError){state="宏观楼块处理内存不足，先显示普通底图"}
             }
             cancelled()
+            if(complete && marked != null && half <= 1200.0 && onBuildings3DReady != null) {
+                try {
+                    val bld3d=Building3DExtractor.extract(marked!!,n,n,x0,y0,mpp,f.id,routeXY,cx,cy)
+                    if(bld3d != null) onBuildings3DReady.invoke(bld3d)
+                }catch(_: Exception){}
+            }
             var buildings: AmapBuildings.Result?=null
             if(complete)try{buildings=AmapBuildings.apply(marked!!,roads,n,n,mmPerPx)}
             catch(_:IllegalArgumentException){complete=false;state="楼块图层异常，先显示普通底图"}

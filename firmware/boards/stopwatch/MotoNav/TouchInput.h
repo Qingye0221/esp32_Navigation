@@ -305,6 +305,16 @@ void touchPoll() {
           mapZoomBtnUntil = now + 10000;
           dragAbort(); // 拦截页面拖拽换页
           CompanionMode::startVibration(50, 20);
+        } else if (styleIdx() != ST_DRAGON && cx0 <= (CX - 85) && abs(cy0 - CX) <= 120 && distSq >= 140.0f * 140.0f && distSq <= 245.0f * 245.0f) {
+          // 左侧边缘扇区：2D/3D 俯仰视角滑轨（30° 3D ~ 90° 2D俯视）
+          mapPitchActive = true;
+          touchEat = true;
+          mapPitchStartY = cy0;
+          mapPitchStartDeg = userMapPitch;
+          mapPitchHintUntil = now + 2500;
+          mapPitchBtnUntil = now + 10000;
+          dragAbort();
+          CompanionMode::startVibration(50, 20);
         }
       }
       if (page == 2 && !callOn && !pairOn) {
@@ -452,7 +462,7 @@ void touchPoll() {
 
     // 巡航模式：长按地图空白处 1.0 秒退出巡航模式（仅巡航态生效，避免与导航缩放冲突）
     if (page == 0 && inNav && cruiseOn && touchDown && !callOn && !pairOn && !fxOn &&
-        !mapZoomActive && !destSheetOpen && !routePickerOpen && !arrivedBannerOn) {
+        !mapZoomActive && !mapPitchActive && !destSheetOpen && !routePickerOpen && !arrivedBannerOn) {
       if (abs(touchX1 - touchX0) < 35 && abs(touchY1 - touchY0) < 35) {
         if (now - touchHoldAt >= 1000 && !cruiseExitTriggered) {
           cruiseExitTriggered = true;
@@ -489,8 +499,22 @@ void touchPoll() {
         navDirty = true;
       }
     }
+    if (page == 0 && mapPitchActive) {
+      touchEat = true;
+      float tdx1 = touchX1 - CX, tdy1 = touchY1 - CX;
+      touchVectorToCanvas(tdx1, tdy1);
+      int cy1 = (int)lroundf(CX + tdy1);
+      float dy = (float)(cy1 - mapPitchStartY); // dy < 0 向上滑抬头到 90°(2D)，dy > 0 向下滑压低到 20°(3D)
+      float targetPitch = constrain(mapPitchStartDeg - dy * 0.50f, 20.0f, 90.0f);
+      if (fabsf(targetPitch - userMapPitch) >= 0.5f) {
+        userMapPitch = constrain(userMapPitch + (targetPitch - userMapPitch) * 0.65f, 20.0f, 90.0f);
+        mapPitchHintUntil = now + 2000;
+        mapPitchBtnUntil = now + 10000;
+        navDirty = true;
+      }
+    }
 
-    if (callOn || pairOn || touchEat || fxOn || mapZoomActive || destSheetOpen || routePickerOpen) dragAbort();
+    if (callOn || pairOn || touchEat || fxOn || mapZoomActive || mapPitchActive || destSheetOpen || routePickerOpen) dragAbort();
     else {
       dragMove(touchX1 - touchX0, touchY1 - touchY0, now);
     }
@@ -534,6 +558,23 @@ void touchPoll() {
       }
       CompanionMode::startVibration(70, 25);
       if (bleConnected) pendingEvt = "T,ZOOM," + String((int)lroundf(userMapScale * 100.0f));
+      navDirty = true;
+    }
+    if (page == 0 && mapPitchActive) {
+      mapPitchActive = false;
+      touchEat = true;
+      mapPitchSaveAt = now + 1500;
+      mapPitchHintUntil = now + 2000;
+      mapPitchBtnUntil = now + 10000;
+
+      float tdx0 = touchX0 - CX, tdy0 = touchY0 - CX;
+      touchVectorToCanvas(tdx0, tdy0);
+      int cy0 = (int)lroundf(CX + tdy0);
+      float dragDist = hypotf((float)(touchX1 - touchX0), (float)(touchY1 - touchY0));
+      if (pressDuration < 450 && dragDist < 30.0f) {
+        userMapPitch = (cy0 < CX) ? 90.0f : 25.0f;
+      }
+      CompanionMode::startVibration(70, 25);
       navDirty = true;
     }
     if (page == 2 && volSliding) {

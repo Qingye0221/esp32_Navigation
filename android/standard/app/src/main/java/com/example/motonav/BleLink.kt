@@ -163,6 +163,7 @@ object BleLink {
     private const val MAX_IN_FLIGHT = 3
     private var writeStartedAt = 0L
     private var lastWriteAt = 0L
+    @Volatile var lastBulkTxAt = 0L
 
     // ---- 重连后补发用：最近的状态消息和文字图片 ----
     private val lastState = LinkedHashMap<String, String>()
@@ -953,6 +954,7 @@ object BleLink {
                         inFlight++
                         writeStartedAt = now()
                         lastWriteAt = writeStartedAt
+                        lastBulkTxAt = writeStartedAt
                         if (burstStart == 0L) { burstStart = writeStartedAt; burstBytes = 0L }
                         burstBytes += nextBulk.data.size
                         if (bulkQ.isEmpty()) {

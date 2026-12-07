@@ -93,7 +93,15 @@ int rasW = 0, rasH = 0;
 float rasMpp = 2.0f;                    // 每像素多少米
 unsigned long rasterAt = 0, vectorAt = 0;
 bool pendingBuildingCapability = false;
-String pendingAck = "";     // 待发给手机的确认
+#define ACK_Q_CAP 8
+String pendingAckQ[ACK_Q_CAP];
+int pendingAckHead = 0, pendingAckTail = 0;
+static inline void pushPendingAck(const String &s) {
+  int next = (pendingAckTail + 1) % ACK_Q_CAP;
+  if (next == pendingAckHead) pendingAckHead = (pendingAckHead + 1) % ACK_Q_CAP;
+  pendingAckQ[pendingAckTail] = s;
+  pendingAckTail = next;
+}
 
 // ---- 地图块（正在显示的）----
 uint8_t *mapShow = nullptr;
@@ -1072,7 +1080,7 @@ void drawRasterMap(float cx, float cy, float sc, float cs, float sn) {
   }
   RM.pix2 = styleIdx() == ST_PIXEL;
   RM.cx = cx; RM.cy = cy; RM.sc = sc; RM.cs = cs; RM.sn = sn;
-  if (styleIdx() == ST_3D) {
+  if (styleIdx() != ST_DRAGON && viewPitch < 88.5f) {
     parallelRows(raster3DRows, (int)(CX - 233), (int)(CX + 233));
   } else if (styleIdx() == 1 && !rasHasPal && rasterViceValid) {
     prepareVicePalette(RM.pal);
@@ -1523,7 +1531,7 @@ void handleBulk(const uint8_t *d, int n) {
     b.id = id; b.total = total; b.parts = parts; b.got = 0; b.done = false;
     memset(b.mask, 0, sizeof(b.mask));
   }
-  if (b.done) { pendingAck = "K," + String(type) + "," + String(id); return; }   // 重复的：再确认一次
+  if (b.done) { pushPendingAck("K," + String(type) + "," + String(id)); return; }   // 重复的：再确认一次
   uint32_t len = n - 15;
   if (off >= total) return;
   if (off + len > total) len = total - off;
@@ -1553,11 +1561,11 @@ void handleBulk(const uint8_t *d, int n) {
       if (!parseRaster(b.buf,total)) {
         // 没有成功解码就不回“已确认”，通知手机回退全量重发。
         b.done=false; b.got=0; memset(b.mask,0,sizeof(b.mask));
-        pendingAck = "N," + String(type) + "," + String(id);
+        pushPendingAck("N," + String(type) + "," + String(id));
         return;
       }
     }
-    pendingAck = "K," + String(type) + "," + String(id);
+    pushPendingAck("K," + String(type) + "," + String(id));
     navDirty = true;
   }
 }
@@ -1647,10 +1655,14 @@ void sendPendingAck() {
     txChar->setValue((uint8_t *)"CAP,ZMAP,1", 10); txChar->notify();
     pendingBuildingCapability=false;
   }
-  if (pendingAck.length()) {
-    txChar->setValue((uint8_t *)pendingAck.c_str(), pendingAck.length());
-    txChar->notify();
-    pendingAck = "";
+  while (pendingAckHead != pendingAckTail) {
+    String &ack = pendingAckQ[pendingAckHead];
+    if (ack.length()) {
+      txChar->setValue((uint8_t *)ack.c_str(), ack.length());
+      txChar->notify();
+      ack = "";
+    }
+    pendingAckHead = (pendingAckHead + 1) % ACK_Q_CAP;
   }
   if (pendingStat2.length()) {
     txChar->setValue((uint8_t *)pendingStat2.c_str(), pendingStat2.length());
@@ -1978,6 +1990,94 @@ void drawMapZoomHint(uint32_t now) {
   } else {
     snprintf(buf, sizeof(buf), "ZOOM %.1fx", userMapScale);
   }
+  drawAaString((float)CX, (float)(cardY + cardH / 2), buf, 1.8f, 1.05f, 11.5f, C_WHITE, true);
+}
+
+// 屏幕左侧边缘半透明 2D/3D 俯仰视角滑轨（与右侧缩放滑轨严格左右镜像对称）
+void drawMapPitchSlider(uint32_t now) {
+  if (page != 0 || !(inNav || cruiseOn || mapModeActive())) return;
+  if (styleIdx() == ST_DRAGON || callOn || pairOn || fxOn || arrivedBannerOn) return;
+
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb) return;
+
+  static int lastPageP = -1;
+  static bool wasInNavP = false;
+  static bool wasCruiseP = false;
+  if (page == 0) {
+    if (lastPageP != 0 || (inNav && !wasInNavP) || (cruiseOn && !wasCruiseP)) {
+      mapPitchBtnUntil = now + 10000;
+      navDirty = true;
+    }
+  }
+  lastPageP = page;
+  wasInNavP = inNav;
+  wasCruiseP = cruiseOn;
+
+  bool showBtns = mapPitchActive || (now < mapPitchBtnUntil);
+  static bool prevShowBtnsP = false;
+  if (!showBtns && prevShowBtnsP) navDirty = true;
+  prevShowBtnsP = showBtns;
+
+  uint8_t bgAlpha = mapPitchActive ? 190 : 110;
+  uint16_t borderCol = mapPitchActive ? 0x07E0 : C_WHITE;
+  const float R_slider = 210.0f;
+
+  // 左侧弧形滑轨槽圆点列（246° 下方 3D 到 294° 上方 2D）
+  uint16_t trackDotCol = mapPitchActive ? 0x6BF2 : 0x3A49;
+  for (int deg = 246; deg <= 294; deg += 4) {
+    float rad = deg * (float)M_PI / 180.0f;
+    int tx = (int)lroundf(CX + R_slider * sinf(rad));
+    int ty = (int)lroundf(CX - R_slider * cosf(rad));
+    gfx->fillCircle(tx, ty, 1, trackDotCol);
+  }
+
+  // userMapPitch (20° ~ 90°) 线性映射到 246° (3D) ~ 294° (2D)
+  float p = constrain((userMapPitch - 20.0f) / 70.0f, 0.0f, 1.0f);
+  float knobDeg = 246.0f + p * 48.0f;
+  float knobRad = knobDeg * (float)M_PI / 180.0f;
+  int kx = (int)lroundf(CX + R_slider * sinf(knobRad));
+  int ky = (int)lroundf(CX - R_slider * cosf(knobRad));
+
+  if (mapPitchActive) {
+    gfx->fillCircle(kx, ky, 5, 0x07E0);
+    gfx->drawCircle(kx, ky, 5, C_WHITE);
+  } else {
+    gfx->fillCircle(kx, ky, 3, C_WHITE);
+    gfx->drawCircle(kx, ky, 3, 0x2124);
+  }
+
+  if (showBtns) {
+    const float R_btn = 208.0f;
+    const int x2d = (int)lroundf(CX - R_btn * 0.8829f);
+    const int y2d = (int)lroundf(CX - R_btn * 0.4695f);
+    const int x3d = (int)lroundf(CX - R_btn * 0.8829f);
+    const int y3d = (int)lroundf(CX + R_btn * 0.4695f);
+    const int boxSize = 24, halfBox = 12, boxR = 4;
+
+    drawTranslucentRoundRect(x2d - halfBox, y2d - halfBox, boxSize, boxSize, boxR, 0x0000, bgAlpha);
+    gfx->drawRoundRect(x2d - halfBox, y2d - halfBox, boxSize, boxSize, boxR, (userMapPitch >= 88.5f) ? 0x07E0 : borderCol);
+    drawAaString((float)x2d, (float)y2d, "2D", 1.15f, 0.9f, 11.0f, C_WHITE, true);
+
+    drawTranslucentRoundRect(x3d - halfBox, y3d - halfBox, boxSize, boxSize, boxR, 0x0000, bgAlpha);
+    gfx->drawRoundRect(x3d - halfBox, y3d - halfBox, boxSize, boxSize, boxR, (userMapPitch < 88.5f) ? 0x07E0 : borderCol);
+    drawAaString((float)x3d, (float)y3d, "3D", 1.15f, 0.9f, 11.0f, C_WHITE, true);
+  }
+}
+
+void drawMapPitchHint(uint32_t now) {
+  if (now >= mapPitchHintUntil || styleIdx() == ST_DRAGON) return;
+  int cardW = 140, cardH = 38;
+  int cardX = CX - cardW / 2;
+  int cardY = 240;
+  uint16_t borderCol = mapPitchActive ? 0x07E0 : 0x4A69;
+  drawTranslucentRoundRect(cardX, cardY, cardW, cardH, 12, 0x0000, 200);
+  gfx->drawRoundRect(cardX, cardY, cardW, cardH, 12, borderCol);
+
+  char buf[20];
+  int deg = (int)lroundf(userMapPitch);
+  if (deg >= 89) snprintf(buf, sizeof(buf), "2D  90");
+  else           snprintf(buf, sizeof(buf), "3D  %d", deg);
   drawAaString((float)CX, (float)(cardY + cardH / 2), buf, 1.8f, 1.05f, 11.5f, C_WHITE, true);
 }
 
@@ -3292,7 +3392,10 @@ void drawMapFrame() {
   }
 
   const bool dragon = styleIdx() == ST_DRAGON;
-  const bool is3d   = styleIdx() == ST_3D;
+  float pitchTau = mapPitchActive ? 0.045f : 0.18f;
+  viewPitch += (userMapPitch - viewPitch) * (1.0f - expf(-vdt / pitchTau));
+  viewPitch = constrain(viewPitch, 20.0f, 90.0f);
+  const bool is3d   = (!dragon && viewPitch < 88.5f);
   bool vecOK = !dragon && mapValid && mapFrame == posFrame;
   bool rasOK = !dragon && rasterValid && rasterFrame == posFrame;
   bool useRaster = rasOK && (!vecOK || rasterAt >= vectorAt);
@@ -3329,7 +3432,7 @@ void drawMapFrame() {
   float viewR = (CX + (effectiveMapPy - CX) + 30) / sc;
   float savedMapPy = effectiveMapPy;
   if (is3d) {
-    cam3d.setup(cx, cy, sc, cs, sn);
+    cam3d.setup(cx, cy, sc, cs, sn, viewPitch);
     effectiveMapPy = cam3d.py3d;
   }
 
@@ -3463,6 +3566,8 @@ void drawMapFrame() {
   drawJunctionCrossCard(crossProgress);
   drawMapZoomSlider(t);                                 // 屏幕右侧边缘半透明缩放滑轨与加减图标
   drawMapZoomHint(t);                                   // 缩放倍率 HUD 浮层
+  drawMapPitchSlider(t);                                // 屏幕左侧边缘半透明 2D/3D 视角滑轨
+  drawMapPitchHint(t);                                  // 俯仰视角 HUD 浮层
   drawArriveBanner(t);                                  // 到达目的地顶部卡片提示
   drawAlongPoiBanner(t);                                // 阶段一特性：沿途顺路设施卡片与加途径点改线提示
   drawNavStarButton(t);                                 // 导航/巡航态轻触空白处浮现的底部五角星按钮
