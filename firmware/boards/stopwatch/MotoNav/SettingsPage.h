@@ -185,11 +185,12 @@ static const uint8_t brightnessLevels[] = {64, 128, 192, 255};
 static const char* const brightnessLabels[] = {"25%", "50%", "75%", "100%"};
 static int brightnessIdx = 2; // 默认 75% (192)
 
-// 2. 地图主题样式（精简为与 App 严格一致的 4 款核心主题）
-// 1: 罪恶都市(默认), 0: 原版, 5: 极简黑白, 11: 龙珠雷达
-static const int supportedThemes[4] = {1, 0, 5, 11};
-static const char* const supportedThemeLabelsEn[4] = {"VICE CITY", "CLASSIC", "MINIMAL", "DRAGON"};
-static const char* const supportedThemeLabelsZh[4] = {"罪恶都市", "经典原版", "极简黑白", "龙珠雷达"};
+// 2. 地图主题样式（与 App 严格一致的核心主题）
+// 1: 罪恶都市(默认), 0: 原版, 5: 极简黑白, 11: 龙珠雷达, 12: 3D立体
+#define SUPPORTED_THEME_N 5
+static const int supportedThemes[SUPPORTED_THEME_N] = {1, 0, 5, 11, 12};
+static const char* const supportedThemeLabelsEn[SUPPORTED_THEME_N] = {"VICE CITY", "CLASSIC", "MINIMAL", "DRAGON", "3D VIEW"};
+static const char* const supportedThemeLabelsZh[SUPPORTED_THEME_N] = {"罪恶都市", "经典原版", "极简黑白", "龙珠雷达", "3D立体"};
 extern int themeIdx;
 
 // 3. 屏幕重力旋转随动状态
@@ -266,9 +267,9 @@ static void drawSettingsIcon(int id, int cx, int cy, uint16_t color = 0xDEFB) {
   }
 }
 
-// 获取当前选择的 4 款主题名称
+// 获取当前选择的主题名称
 static inline const char* getThemeDisplayLabel() {
-  for (int i = 0; i < 4; i++) {
+  for (int i = 0; i < SUPPORTED_THEME_N; i++) {
     if (supportedThemes[i] == themeIdx) return isChineseLang ? supportedThemeLabelsZh[i] : supportedThemeLabelsEn[i];
   }
   return isChineseLang ? "罪恶都市" : "VICE CITY";
@@ -574,12 +575,12 @@ void settingsPageTap(int x, int y) {
       }
       break;
     }
-    case 1: { // 地图风格切换（在 App 的 4 款核心主题中循环：罪恶都市 -> 原版 -> 极简黑白 -> 龙珠雷达）
+    case 1: { // 地图风格切换（在核心主题中循环）
       int curPos = 0;
-      for (int i = 0; i < 4; i++) {
+      for (int i = 0; i < SUPPORTED_THEME_N; i++) {
         if (supportedThemes[i] == themeIdx) { curPos = i; break; }
       }
-      curPos = (curPos + 1) % 4;
+      curPos = (curPos + 1) % SUPPORTED_THEME_N;
       themeIdx = supportedThemes[curPos];
 
       Preferences pr;

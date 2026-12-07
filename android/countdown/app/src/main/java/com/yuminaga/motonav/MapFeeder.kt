@@ -48,6 +48,7 @@ object MapFeeder {
     const val TYPE_ROUTE = 2
     const val TYPE_RASTER = 3                  // v2.3 高德图片地图
     const val TYPE_GHOST = 4                   // v4.5 原路线
+    const val TYPE_BLD3D = 7                   // 3D立体楼块轮廓
 
     // v2.3 地图来源
     const val SRC_AMAP = 3
@@ -61,8 +62,9 @@ object MapFeeder {
         private set
     const val THEME_SAT = 10
     const val THEME_DRAGON = MapStylePolicy.DRAGON_RADAR
+    const val THEME_3D = MapStylePolicy.VIEW_3D
     fun routeOnly() = !MapStylePolicy.usesBasemap(theme)
-    val THEME_ORDER = listOf(1, 0, 5, THEME_DRAGON)   // 列表里的顺序
+    val THEME_ORDER = listOf(1, 0, 5, THEME_DRAGON, THEME_3D)   // 列表里的顺序
     @Volatile var curve = false                                  // v5.9 弯道急缓上色
         private set
     private const val SAT_HALF = 700.0                           // v5.9 卫星图地图块半边长（米）
@@ -282,6 +284,12 @@ object MapFeeder {
     private var ghostBytes: ByteArray? = null
     private var ghostAcked = false
     private var ghostSentAt = 0L
+    // 3D 立体建筑（TYPE_BLD3D）
+    @Volatile private var lastRouteXY: DoubleArray? = null
+    private var bld3dId = 0
+    private var bld3dBytes: ByteArray? = null
+    private var bld3dAcked = true
+    private var bld3dSentAt = 0L
 
     private fun now() = SystemClock.elapsedRealtime()
 
@@ -414,7 +422,8 @@ object MapFeeder {
             fetching = false; capturing = false
             haveChunk = false; haveConfirmedChunk = false; confirmedRasterBytes = null; chunkSentPlainBytes = null; pendingBuildingBytes = null; lastFetchFail = 0L
             chunkBytes = null; chunkBaseBytes = null; chunkAcked = true
-            BleLink.cancelBulk(TYPE_CHUNK, TYPE_RASTER)
+            bld3dBytes = null; bld3dAcked = true
+            BleLink.cancelBulk(TYPE_CHUNK, TYPE_RASTER, TYPE_BLD3D)
             if (routeOnly()) {
                 BleLink.cancelBulk(TYPE_GHOST)
                 status = "龙珠雷达：仅传输导航路线与位置，无底图"
@@ -426,13 +435,14 @@ object MapFeeder {
     }
 
     fun themeName(t: Int = theme) = when (t) {
-        0 -> "原版"; 5 -> "极简黑白"; THEME_DRAGON -> "龙珠雷达"; else -> "罪恶都市"
+        0 -> "原版"; 5 -> "极简黑白"; THEME_DRAGON -> "龙珠雷达"; THEME_3D -> "3D立体"; else -> "罪恶都市"
     }
 
     fun themeDesc(t: Int = theme) = when (t) {
         0 -> "高德默认底图，保留原有颜色与地图标注"
         5 -> "独立黑白道路网；无建筑、绿地、水面和地图文字"
         THEME_DRAGON -> "绿色十字网格，无底图，仅导航路线；四星球标记终点"
+        THEME_3D -> "经典原版配色，2.5D 透视视角与路线两侧立体楼房"
         else -> "暖沙色街区、青绿水面、粉紫路线，保持原有效果"
     }
 
@@ -607,6 +617,16 @@ object MapFeeder {
                                         status = "普通底图已生成，正在传到圆屏"
                                         sendChunk()
                                     }
+                                } else null,
+                                routeXY = lastRouteXY,
+                                onBuildings3DReady = if (style == THEME_3D) { bldData ->
+                                    handler.post {
+                                        if (serial != requestSerial || theme != THEME_3D) return@post
+                                        bld3dId = (bld3dId + 1) and 0xFF
+                                        bld3dBytes = bldData
+                                        bld3dAcked = false
+                                        sendBld3d()
+                                    }
                                 } else null)
                         } finally {
                             capturing = false
@@ -739,6 +759,7 @@ object MapFeeder {
         routeKey = deliveryKey
         val pts = DoubleArray(coords.size * 2)
         for (i in coords.indices) { pts[2 * i] = f.x(coords[i][1]); pts[2 * i + 1] = f.y(coords[i][0]) }
+        lastRouteXY = pts
         worker.execute {
             // v3.3 红绿灯位置（高德坐标 → 平面坐标）一起打包
             val lp = DoubleArray(lights.size * 2)
@@ -792,6 +813,13 @@ object MapFeeder {
         if (!enabled || routeOnly()) return
         ghostSentAt = now()
         BleLink.sendBulk(TYPE_GHOST, ghostId, b)
+    }
+
+    private fun sendBld3d() {
+        val b = bld3dBytes ?: return
+        if (!enabled || theme != THEME_3D) return
+        bld3dSentAt = now()
+        BleLink.sendBulk(TYPE_BLD3D, bld3dId, b)
     }
 
     // ================= 确认与重发 =================
@@ -852,6 +880,7 @@ object MapFeeder {
             }
             if (type == TYPE_ROUTE && id == routeId) routeAcked = true
             if (type == TYPE_GHOST && id == ghostId) ghostAcked = true
+            if (type == TYPE_BLD3D && id == bld3dId) bld3dAcked = true
         }
     }
 
@@ -896,7 +925,8 @@ object MapFeeder {
             confirmedRasterBytes = null
             chunkDeliveryId = -1
             chunkAcked = false; routeAcked = false; ghostAcked = false
-            sendChunk(); sendRoute(); sendGhost()
+            if (bld3dBytes != null) bld3dAcked = false
+            sendChunk(); sendRoute(); sendGhost(); sendBld3d()
         }
     }
 
@@ -910,6 +940,7 @@ object MapFeeder {
         }
         if (routeBytes != null && !routeAcked && now() - routeSentAt > RESEND_MS) sendRoute()
         if (ghostBytes != null && !ghostAcked && now() - ghostSentAt > RESEND_MS) sendGhost()
+        if (bld3dBytes != null && !bld3dAcked && now() - bld3dSentAt > RESEND_MS) sendBld3d()
     }
 
     /** v3.4 高德坐标 → 小地图平面坐标（米）；还没有坐标系时返回 null */

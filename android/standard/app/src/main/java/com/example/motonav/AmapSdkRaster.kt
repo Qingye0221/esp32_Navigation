@@ -41,7 +41,8 @@ object AmapSdkRaster {
         if(host===value){host=null;value.cancelCapture();state="地图取图器切换中，已离线的地图仍可继续使用"}
     }
     fun build(f: MapGeo.Frame,cx: Double,cy: Double,half: Double,makePreview: Boolean=true,
-              shouldCancel: () -> Boolean = { false },includeBuildings: Boolean=false,onBaseReady: ((ByteArray)->Unit)?=null,satellite: Boolean=false,style: Int=MapStylePolicy.VICE_CITY): RasterResult {
+              shouldCancel: () -> Boolean = { false },includeBuildings: Boolean=false,onBaseReady: ((ByteArray)->Unit)?=null,satellite: Boolean=false,style: Int=MapStylePolicy.VICE_CITY,
+              routeXY: DoubleArray?=null,onBuildings3DReady: ((ByteArray)->Unit)?=null): RasterResult {
         check(Looper.myLooper()!=Looper.getMainLooper())
         fun cancelled(){if(Thread.currentThread().isInterrupted || shouldCancel())throw CancellationException()}
         var locked=false
@@ -88,12 +89,31 @@ object AmapSdkRaster {
             if(!different)throw IOException("高德返回纯色图片，保留当前底图")
             if(satellite)return SatelliteRaster.encode(f,cx,cy,half,raw,shouldCancel)
             // Each style starts from the captured SDK pixels, never another style's output.
-            if(style==MapStylePolicy.ORIGINAL || style==MapStylePolicy.MINIMAL) {
+            if(style==MapStylePolicy.ORIGINAL || style==MapStylePolicy.MINIMAL || style==MapStylePolicy.VIEW_3D) {
                 val mask=if(style==MapStylePolicy.MINIMAL)MinimalRoadRaster.indices(raw,n)else null
-                val bytes=if(style==MapStylePolicy.ORIGINAL)OriginalRaster.encode(f,x0,y0,n,raw,shouldCancel,mmPerPx)
+                val bytes=if(style==MapStylePolicy.ORIGINAL || style==MapStylePolicy.VIEW_3D)OriginalRaster.encode(f,x0,y0,n,raw,shouldCancel,mmPerPx)
                     else MapGeo.encodeRaster(f.id,x0,y0,n,n,mmPerPx,mask!!)
                 if(!RasterPacket.valid(bytes,f.id,x0,y0))throw IOException("独立风格地图包不完整")
                 onBaseReady?.invoke(bytes)
+                if(style==MapStylePolicy.VIEW_3D && half <= 1200.0 && onBuildings3DReady != null) {
+                    try {
+                        val roofs=raw.clone()
+                        for(ty in 0..1)for(tx in 0..1) {
+                            cancelled()
+                            val x=x0+tx*1200;val y=y0-ty*1200
+                            val key="${f.refLat}_${f.refLng}_${x}_${y}"
+                            val bmask=buildingTiles[key] ?: run {
+                                val tile=take(x,y,600,2.0,9000)
+                                ByteArray(tile.size){i->if(AmapBuildings.marked(tile[i]))1 else 0}.also{buildingTiles[key]=it}
+                            }
+                            for(j in 0 until 600)for(i in 0 until 600)
+                                if(bmask[j*600+i].toInt()!=0)roofs[(ty*600+j)*n+tx*600+i]=0xffff00ff.toInt()
+                        }
+                        val bld3d=Building3DExtractor.extract(roofs,n,n,x0,y0,mpp,f.id,routeXY,cx,cy)
+                        if(bld3d != null) onBuildings3DReady.invoke(bld3d)
+                    }catch(e: CancellationException){throw e}
+                    catch(_: Exception){}
+                }
                 val pv=300;val p=IntArray(pv*pv){i->val k=(i/pv*n/pv)*n+(i%pv*n/pv);if(mask==null)raw[k]else when(mask[k].toInt()){1->0xff3c4356.toInt();2->0xff1a1f2b.toInt();3->0xff9099b0.toInt();else->0xff12141a.toInt()}}
                 val preview=if(makePreview)Bitmap.createBitmap(p,pv,pv,Bitmap.Config.ARGB_8888)else null
                 return RasterResult(bytes,1,0,preview,null)

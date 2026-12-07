@@ -60,7 +60,11 @@ void setCrossActive(bool on) {
   crossTargetProg = on ? 1.0f : 0.0f;
   crossAnimAt = millis();
 }
-Bulk bulks[7];              // 下标 1 = 地图块，2 = 路线，3 = 图片地图（v2.5），4 = 原路线（v4.4）
+#define BLD3D_MAX_BYTES (32 * 1024)
+void map3dInit();
+void parseBld3D(const uint8_t *p, uint32_t len);
+void raster3DRows(int y0, int y1, int);
+Bulk bulks[8];              // 下标 1 = 地图块，2 = 路线，3 = 图片地图（v2.5），4 = 原路线（v4.4），7 = 3D建筑
 
 // ---- v4.4 原路线（导入的高德分享路线）：导航时画成一条淡色细线，走错路时能看到原来该走哪 ----
 #define GHOST_PTS 6000
@@ -191,7 +195,9 @@ void mapInit() {
   if (!crossBuf) crossBuf = (uint16_t *)ps_malloc(CROSS_BUF_BYTES);
   bulks[6].cap = COVER_MAX_BYTES; bulks[6].buf = (uint8_t *)ps_malloc(COVER_MAX_BYTES);
   if (!coverBuf) coverBuf = (uint16_t *)ps_calloc(1, COVER_BUF_BYTES);
-  for (int t = 1; t <= 6; t++) { bulks[t].id = -1; bulks[t].done = false; }
+  bulks[7].cap = BLD3D_MAX_BYTES; bulks[7].buf = (uint8_t *)ps_malloc(BLD3D_MAX_BYTES);
+  map3dInit();
+  for (int t = 1; t <= 7; t++) { bulks[t].id = -1; bulks[t].done = false; }
   mapShow = (uint8_t *)ps_malloc(MAP_MAX);
   featOff = (uint32_t *)ps_malloc(sizeof(uint32_t) * FEAT_MAX);
   featNp  = (uint16_t *)ps_malloc(sizeof(uint16_t) * FEAT_MAX);
@@ -1066,7 +1072,9 @@ void drawRasterMap(float cx, float cy, float sc, float cs, float sn) {
   }
   RM.pix2 = styleIdx() == ST_PIXEL;
   RM.cx = cx; RM.cy = cy; RM.sc = sc; RM.cs = cs; RM.sn = sn;
-  if (styleIdx() == 1 && !rasHasPal && rasterViceValid) {
+  if (styleIdx() == ST_3D) {
+    parallelRows(raster3DRows, (int)(CX - 233), (int)(CX + 233));
+  } else if (styleIdx() == 1 && !rasHasPal && rasterViceValid) {
     prepareVicePalette(RM.pal);
     // 按方形像素的面积覆盖率过渡，斜边的支撑范围自然扩展到约 1.414 像素。
     RM.viceGain = (int32_t)(sc * rasMpp * (65536.0f / (127.0f * 1.5f)));
@@ -1508,7 +1516,7 @@ void handleBulk(const uint8_t *d, int n) {
   int type = d[1], id = d[2];
   int parts = d[3] | (d[4] << 8), seq = d[5] | (d[6] << 8);
   uint32_t total = (uint32_t)rd32(d + 7), off = (uint32_t)rd32(d + 11);
-  if (type < 1 || type > 6) return;
+  if (type < 1 || type > 7) return;
   Bulk &b = bulks[type];
   if (!b.buf || total == 0 || total > b.cap || parts == 0 || parts > 4096 || seq >= parts) return;
   if (id != b.id || total != b.total || parts != b.parts) {     // 新的一份：从头开始收
@@ -1539,6 +1547,8 @@ void handleBulk(const uint8_t *d, int n) {
       if (parseCover(b.buf, total)) {
         musicDirty = true;
       }
+    } else if (type == 7) {
+      parseBld3D(b.buf, total);
     } else {
       if (!parseRaster(b.buf,total)) {
         // 没有成功解码就不回“已确认”，通知手机回退全量重发。
@@ -2772,6 +2782,8 @@ void drawRouteWeatherIcons(float cx, float cy, float sc, float cs, float sn) {
   }
 }
 
+#include "Map3D.h"
+
 // v5.0 地图上方/下方的提示条：半透明深色底 + 文字
 void drawBanner(const String &t, int y, uint16_t col) {
   int w = t.length() * 12 + 24;
@@ -3280,6 +3292,7 @@ void drawMapFrame() {
   }
 
   const bool dragon = styleIdx() == ST_DRAGON;
+  const bool is3d   = styleIdx() == ST_3D;
   bool vecOK = !dragon && mapValid && mapFrame == posFrame;
   bool rasOK = !dragon && rasterValid && rasterFrame == posFrame;
   bool useRaster = rasOK && (!vecOK || rasterAt >= vectorAt);
@@ -3314,6 +3327,11 @@ void drawMapFrame() {
   }
   float sc = viewScale, hs = viewHdg * PI / 180, cs = cosf(hs), sn = sinf(hs);
   float viewR = (CX + (effectiveMapPy - CX) + 30) / sc;
+  float savedMapPy = effectiveMapPy;
+  if (is3d) {
+    cam3d.setup(cx, cy, sc, cs, sn);
+    effectiveMapPy = cam3d.py3d;
+  }
 
   float wk = sc / 0.6f;
   profT = micros();
@@ -3352,20 +3370,32 @@ void drawMapFrame() {
     else if (st == ST_RADAR) drawRadarSweep();
     else if (st == ST_COMPASS) drawHexGrid();
   }
+  if (is3d) drawBuildings3D();
   profMark(1);
   // 导航路线（带深色描边）；v3.0 车已经走过的部分变灰或不画
   // v7.6 巡航没有路线：上一次导航留下的路线、原路线、路况、红绿灯、终点都不画，道路保持原色
-  if (!dragon && !cruiseOn) drawGhost(cx, cy, sc, cs, sn, viewR, fmaxf(3, 5 * wk));   // v4.4 原路线（导入的分享路线）
+  if (!dragon && !cruiseOn) {
+    if (is3d) drawGhost3D(fmaxf(3, 5 * wk));
+    else drawGhost(cx, cy, sc, cs, sn, viewR, fmaxf(3, 5 * wk));   // v4.4 原路线（导入的分享路线）
+  }
   if (!cruiseOn && routeN > 1 && routeFrame == posFrame) {
     updateRouteProgress(cx, cy);
     float split = routeProg >= 0 ? routeProg : 0;
     float w0 = fmaxf(6, 13 * wk), w1 = fmaxf(4, 9 * wk);
-    if (split > 0 && trailMode == 1)
-      drawRouteRange(0, split, cx, cy, sc, cs, sn, viewR, w0 * 0.8f, w1 * 0.75f, TH.done2, TH.done);
-    drawRouteRange(split, (float)(routeN - 1), cx, cy, sc, cs, sn, viewR, w0, w1, C_ROUTE2, C_ROUTE);
-    if (!dragon && styleIdx()!=ST_MINIMAL && curveOn && routeCurv) drawRouteCurved(split, (float)(routeN - 1), cx, cy, sc, cs, sn, viewR, w1);   // v6.1
-    if (!dragon && styleIdx()!=ST_MINIMAL) drawTraffic(cx, cy, sc, cs, sn, viewR, w0, w1, split);                       // v5.0 路况颜色
-    if (!dragon && styleIdx()!=ST_MINIMAL) drawRouteWeatherIcons(cx, cy, sc, cs, sn);   // 阶段一特性：沿线极端天气图标标绘
+    if (is3d) {
+      if (split > 0 && trailMode == 1)
+        drawRouteRange3D(0, split, w0 * 0.8f, w1 * 0.75f, TH.done2, TH.done);
+      drawRouteRange3D(split, (float)(routeN - 1), w0, w1, C_ROUTE2, C_ROUTE);
+      if (curveOn && routeCurv) drawRouteCurved3D(split, (float)(routeN - 1), w1);
+      drawTraffic3D(w0, w1, split);
+    } else {
+      if (split > 0 && trailMode == 1)
+        drawRouteRange(0, split, cx, cy, sc, cs, sn, viewR, w0 * 0.8f, w1 * 0.75f, TH.done2, TH.done);
+      drawRouteRange(split, (float)(routeN - 1), cx, cy, sc, cs, sn, viewR, w0, w1, C_ROUTE2, C_ROUTE);
+      if (!dragon && styleIdx()!=ST_MINIMAL && curveOn && routeCurv) drawRouteCurved(split, (float)(routeN - 1), cx, cy, sc, cs, sn, viewR, w1);   // v6.1
+      if (!dragon && styleIdx()!=ST_MINIMAL) drawTraffic(cx, cy, sc, cs, sn, viewR, w0, w1, split);                       // v5.0 路况颜色
+      if (!dragon && styleIdx()!=ST_MINIMAL) drawRouteWeatherIcons(cx, cy, sc, cs, sn);   // 阶段一特性：沿线极端天气图标标绘
+    }
   }
   profMark(2);
   obsN = 0;                                             // v3.8 占位框从头登记
@@ -3373,10 +3403,20 @@ void drawMapFrame() {
     bool hudCam = hasCam; hasCam = false; // This style hides the camera badge.
     addHudObstacles(); hasCam = hudCam;
   } else addHudObstacles();
-  if (!dragon && !cleanOn && !cruiseOn) drawMapLights(cx, cy, sc, cs, sn);   // v3.2 路线上的红绿灯（v4.9 清爽模式不画；v7.6 巡航不画）
-  if (!dragon) drawMapCams(cx, cy, sc, cs, sn);                      // v3.5 电子眼
-  if (!cruiseOn) drawDestBlip(cx, cy, sc, cs, sn);      // v2.9 目的地标记（v7.6 巡航没有目的地）
+  if (!dragon && !cleanOn && !cruiseOn) {
+    if (is3d) drawMapLights3D();
+    else drawMapLights(cx, cy, sc, cs, sn);   // v3.2 路线上的红绿灯（v4.9 清爽模式不画；v7.6 巡航不画）
+  }
+  if (!dragon) {
+    if (is3d) drawMapCams3D();
+    else drawMapCams(cx, cy, sc, cs, sn);                      // v3.5 电子眼
+  }
+  if (!cruiseOn) {
+    if (is3d) drawDestBlip3D();
+    else drawDestBlip(cx, cy, sc, cs, sn);      // v2.9 目的地标记（v7.6 巡航没有目的地）
+  }
   drawPlayer(CX, effectiveMapPy);
+  effectiveMapPy = savedMapPy;
   profMark(3);
   // v7.13 去除暗角/雷达边缘压暗，充分利用圆形屏幕显示空间
   profMark(4);
