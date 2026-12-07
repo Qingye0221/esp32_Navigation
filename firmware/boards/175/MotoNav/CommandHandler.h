@@ -153,6 +153,11 @@ void handleText(const String &m) {
   }
 
   if (m.startsWith("#v,")) { speedKmh = m.substring(3).toInt(); navDirty = true; return; }
+  if (m.startsWith("#M,")) {
+    navVehicleMode = (uint8_t)constrain(m.substring(3).toInt(), 0, 3);
+    navDirty = true;
+    return;
+  }
   if (m.startsWith("#a,")) {
     int alt = 0, slp = 0, clm = 0;
     int parsed = sscanf(m.c_str(), "#a,%d,%d,%d", &alt, &slp, &clm);

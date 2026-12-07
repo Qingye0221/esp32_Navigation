@@ -97,6 +97,8 @@ object WebMotorGuide {
         MapFeeder.onNaviStart(); MapFeeder.setGhost(null)
         BleLink.send("#z,0"); BleLink.send("#j"); BleLink.send("#k"); BleLink.send("#g"); BleLink.send("#c")
         BleLink.send("#y,0"); BleLink.send("#x,0")
+        PlayerIconAnimator.reset()
+        BleLink.send("#M,${PlayerIconAnimator.MODE_MOTO}")
         RideRecorder.start("网页摩托车", chosen.request.end.name, emulate)
         NaviVoice.load(context)
         NaviVoice.muted = context.getSharedPreferences("motonav",0).getBoolean("nav_muted", false)

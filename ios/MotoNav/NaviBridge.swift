@@ -35,6 +35,7 @@ final class NaviBridge: NSObject, ObservableObject {
     @Published var uiDir = ""
     @Published var uiDist = -1
     @Published var uiSpeed = 0
+    @Published var uiBearing: Double = 0
     @Published var uiRoad = ""
     @Published var uiSuggestMin = 0                 // 更快路线能省几分钟（0 = 没有）
     @Published var uiRemainM = 0                    // iOS v0.6 剩余里程（米）、剩余时间（秒），首页显示
@@ -356,6 +357,17 @@ final class NaviBridge: NSObject, ObservableObject {
         }
     }
 
+    func currentVehicleMode() -> Int {
+        if WebMotorSession.shared.running {
+            return WebMotorSession.shared.route?.request.bicycle == true ? PlayerIconAnimator.modeBike : PlayerIconAnimator.modeMoto
+        }
+        return PlayerIconAnimator.modeCar
+    }
+
+    func syncVehicleMode() {
+        BleLink.shared.send("#M,\(currentVehicleMode())")
+    }
+
     func start(emulate: Bool) {
         guard routeReady, !navigating, !WebMotorSession.shared.running else { return }
         attach()
@@ -370,6 +382,8 @@ final class NaviBridge: NSObject, ObservableObject {
         installCallbacks()
         navigating = true // Arm before start: SDK callbacks may be synchronous.
         BleLink.shared.send("C")
+        PlayerIconAnimator.shared.reset()
+        syncVehicleMode()
         MapFeeder.shared.onNaviStart()
         let me = myPosition()
         ShareGuide.shared.start(shareRoute, avoidHighway: Settings.shared.avoidHighway, emulate: emulate,
@@ -445,6 +459,8 @@ final class NaviBridge: NSObject, ObservableObject {
                 self.showArrived = false
                 self.lastSent = "C"
                 BleLink.shared.send("C")
+        PlayerIconAnimator.shared.reset()
+        syncVehicleMode()
             }
         }
     }
@@ -834,6 +850,8 @@ final class NaviBridge: NSObject, ObservableObject {
         cruiseRaw = "巡航已开始，等高德发来数据…"
         info = "巡航中"
         BleLink.shared.send("#z,1")
+        PlayerIconAnimator.shared.reset()
+        syncVehicleMode()
         LocationService.shared.setPrecise(true)               // 位置用手机定位（锁屏也继续）
         cruiseTick?.invalidate()
         cruiseTick = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in self?.onCruiseTick() }
@@ -846,6 +864,8 @@ final class NaviBridge: NSObject, ObservableObject {
         endCruiseQuietly()
         resetState()
         BleLink.shared.send("C")
+        PlayerIconAnimator.shared.reset()
+        syncVehicleMode()
         info = "巡航已结束"
     }
 
@@ -870,7 +890,7 @@ final class NaviBridge: NSObject, ObservableObject {
         myLat = g.lat; myLng = g.lng
         let kmh = l.speed >= 0 ? Int((l.speed * 3.6).rounded()) : 0
         speedKmhNow = kmh; uiSpeed = kmh
-        if l.course >= 0 { cruiseHeading = l.course }
+        if l.course >= 0 { cruiseHeading = l.course; uiBearing = l.course }
         MapFeeder.shared.onLocation(lat: g.lat, lng: g.lng, bearing: cruiseHeading, kmh: kmh)
         let msg = "#v,\(kmh)"
         if msg != lastSpeedMsg { lastSpeedMsg = msg; BleLink.shared.send(msg) }

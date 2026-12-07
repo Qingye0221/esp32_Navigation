@@ -17,6 +17,19 @@ final class DriveViewController: NSObject, ObservableObject {
     weak var view: AMapNaviDriveView?
     var onClose: (() -> Void)?
     @Published var showMore = false
+    private var lastCarKey = ""
+    private var lastCarAt: TimeInterval = 0
+
+    func updateCarSprite(speedKmh: Int, bearing: Double) {
+        guard let v = view else { return }
+        let mode = NaviBridge.shared.currentVehicleMode()
+        let key = PlayerIconAnimator.shared.selectFrameKey(mode: mode, speedKmh: speedKmh, bearingDeg: bearing)
+        let now = ProcessInfo.processInfo.systemUptime
+        guard key != lastCarKey, now - lastCarAt >= 0.26 else { return }
+        lastCarKey = key
+        lastCarAt = now
+        v.setCarImage(PlayerIconAnimator.shared.imageFor(mode: mode, keyOverride: key))
+    }
 
     var asDelegate: AMapNaviDriveViewDelegate? {
         class_addProtocol(DriveViewController.self, AMapNaviDriveViewDelegate.self)
@@ -41,11 +54,14 @@ final class DriveViewController: NSObject, ObservableObject {
 struct AMapDriveViewRep: UIViewRepresentable {
     let controller: DriveViewController
     let night: Bool
+    let speedKmh: Int
+    let bearing: Double
 
     func makeUIView(context: Context) -> AMapNaviDriveView {
         let v = AMapNaviDriveView(frame: .zero)
         v.delegate = controller.asDelegate
         v.mapViewModeType = night ? .night : .day
+        v.setCarImage(PlayerIconAnimator.shared.imageFor(mode: NaviBridge.shared.currentVehicleMode()))
         controller.view = v
         AMapNaviDriveManager.sharedInstance().addDataRepresentative(v)
         return v
@@ -54,6 +70,7 @@ struct AMapDriveViewRep: UIViewRepresentable {
     func updateUIView(_ v: AMapNaviDriveView, context: Context) {
         let mode: AMapNaviViewMapModeType = night ? .night : .day
         if v.mapViewModeType != mode { v.mapViewModeType = mode }
+        controller.updateCarSprite(speedKmh: speedKmh, bearing: bearing)
     }
 
     static func dismantleUIView(_ uiView: AMapNaviDriveView, coordinator: ()) {
@@ -72,7 +89,7 @@ struct NaviScreen: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            AMapDriveViewRep(controller: drive, night: settings.paletteNight).ignoresSafeArea()
+            AMapDriveViewRep(controller: drive, night: settings.paletteNight, speedKmh: navi.uiSpeed, bearing: navi.uiBearing).ignoresSafeArea()
             VStack(spacing: 10) {
                 if navi.uiSuggestMin > 0 {                  // iOS v0.2 高德发现更快的路线
                     HStack {

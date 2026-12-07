@@ -73,10 +73,22 @@ final class RouteMapDelegate: NSObject {
         return (self as AnyObject) as? MAMapViewDelegate
     }
 
-    /// 大头针：目的地红色、途经点紫色；自己的位置用地图默认的蓝点
+    /// 大头针：目的地红色、途经点紫色；当前位置显示出行模式动态图标
     @objc(mapView:viewForAnnotation:)
     func annotationView(_ m: MAMapView, annotation: MAAnnotation) -> MAAnnotationView? {
         guard let a = annotation as? MAPointAnnotation else { return nil }
+        if a.title == "当前位置" {
+            let id = "player"
+            let v = m.dequeueReusableAnnotationView(withIdentifier: id) ?? MAAnnotationView(annotation: a, reuseIdentifier: id)
+            v.annotation = a
+            v.canShowCallout = false
+            let wm = WebMotorSession.shared
+            let mode = wm.route?.request.bicycle == true ? PlayerIconAnimator.modeBike : PlayerIconAnimator.modeMoto
+            let key = PlayerIconAnimator.shared.selectFrameKey(mode: mode, speedKmh: wm.speed, bearingDeg: wm.currentHeading)
+            v.image = PlayerIconAnimator.shared.imageFor(mode: mode, keyOverride: key)
+            v.centerOffset = .zero
+            return v
+        }
         let id = "pin"
         let v = (m.dequeueReusableAnnotationView(withIdentifier: id) as? MAPinAnnotationView) ?? MAPinAnnotationView(annotation: a, reuseIdentifier: id)
         v?.annotation = a

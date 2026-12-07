@@ -382,21 +382,12 @@ class NavActivity : ComponentActivity() {
         Refl.call(o, "setAutoNaviViewNightMode", false)
     }
 
-    /** 地图上的车：白色箭头，粉色描边 */
-    private fun carBitmap(): Bitmap {
-        val s = dp(46)
-        val b = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
-        val c = Canvas(b)
-        val p = Paint(Paint.ANTI_ALIAS_FLAG)
-        val path = Path().apply {
-            moveTo(s * 0.5f, s * 0.08f); lineTo(s * 0.86f, s * 0.9f); lineTo(s * 0.5f, s * 0.7f); lineTo(s * 0.14f, s * 0.9f); close()
-        }
-        p.style = Paint.Style.STROKE; p.strokeJoin = Paint.Join.ROUND
-        p.color = Color.parseColor("#66FF4FB4"); p.strokeWidth = s * 0.16f; c.drawPath(path, p)
-        p.color = S.PINK; p.strokeWidth = s * 0.07f; c.drawPath(path, p)
-        p.style = Paint.Style.FILL; p.color = Color.WHITE; c.drawPath(path, p)
-        return b
-    }
+    private var lastCarFrameKey = ""
+    private var lastCarFrameAt = 0L
+
+    /** 地图上的车：按当前出行模式返回对应动态图标 */
+    private fun carBitmap(keyOverride: String? = null): Bitmap =
+        PlayerIconAnimator.bitmapFor(this, NaviBridge.currentVehicleMode(), keyOverride, 46)
 
     private fun startNavi() {
         try {
@@ -765,6 +756,17 @@ class NavActivity : ComponentActivity() {
             camSign.textSize = if (lim >= 100) 17f else 20f
             camDist.text = "${(B.uiCamDist + 5) / 10 * 10}米"
         } else camBox.visibility = View.GONE
+        val vMode = B.currentVehicleMode()
+        val fKey = PlayerIconAnimator.selectFrameKey(vMode, sp, B.uiBearing)
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        if (fKey != lastCarFrameKey && nowMs - lastCarFrameAt >= 260L) {
+            lastCarFrameKey = fKey
+            lastCarFrameAt = nowMs
+            naviView.viewOptions?.let { vo ->
+                Refl.call(vo, "setCarBitmap", carBitmap(fKey))
+                naviView.viewOptions = vo
+            }
+        }
     }
 
 

@@ -67,6 +67,7 @@ object NaviBridge {
     @Volatile var uiRemainS = 0
     @Volatile var uiLights = 0
     @Volatile var uiSpeed = -1                // 车速 km/h（-1 = 还没有）
+    @Volatile var uiBearing = 0f              // 航向角（度）
     @Volatile var uiCamLimit = 0              // 前方测速限速（0 = 没有）
     @Volatile var uiCamDist = 0
     @Volatile var uiLanes: IntArray = IntArray(0)   // 每条车道两个数：背景码、推荐码（255 = 不推荐）
@@ -219,10 +220,25 @@ object NaviBridge {
         finish("C", "已退出导航", epoch)
     }
 
+    fun currentVehicleMode(): Int = when {
+        WebMotorGuide.route != null -> PlayerIconAnimator.MODE_MOTO
+        directRouteMode == LocalRouting.BICYCLE -> PlayerIconAnimator.MODE_BIKE
+        directRouteMode == LocalRouting.WALK -> PlayerIconAnimator.MODE_WALK
+        else -> PlayerIconAnimator.MODE_CAR
+    }
+
+    fun syncVehicleMode() {
+        BleLink.send("#M,${currentVehicleMode()}")
+    }
+
     /** Arm before startNavi so its synchronous callbacks belong to a running trip. */
     fun beginNavigation(emulate: Boolean): Boolean {
         val started=arrivalSession.begin(arrivalSession.generation(),emulate)
-        if(started) android.util.Log.i("MotoNavArrival","begin session=${arrivalSession.generation()} simulation=$emulate")
+        if(started) {
+            android.util.Log.i("MotoNavArrival","begin session=${arrivalSession.generation()} simulation=$emulate")
+            PlayerIconAnimator.reset()
+            syncVehicleMode()
+        }
         return started
     }
 
@@ -648,6 +664,7 @@ object NaviBridge {
         val kmh = loc.speed.roundToInt().coerceAtLeast(0)
         speedKmhNow = kmh
         uiSpeed = kmh                                                            // v3.0
+        uiBearing = loc.bearing
         val c = loc.coord
         val receivedAt = now()
         val receivedWall = System.currentTimeMillis()
@@ -1198,6 +1215,8 @@ object NaviBridge {
         cruiseRaw = "巡航已开始，等高德发来数据…"
         lastInfo = "巡航中"
         BleLink.send("#z,1")
+        PlayerIconAnimator.reset()
+        syncVehicleMode()
         // 原地进巡航加速：若已有坐标，立即通知 MapFeeder 预取地图，无需等待下一次定位周期
         if (!myLat.isNaN() && !myLng.isNaN()) {
             MapFeeder.onLocation(myLat, myLng, 0f, 0)

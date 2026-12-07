@@ -263,15 +263,10 @@ class MotorWebNavActivity : AppCompatActivity() {
                 turnCard.bottom+dp(20),(root.height-bottomCard.top).coerceAtLeast(dp(100))+dp(20)))}
         }
     }
-    private fun carBitmap():Bitmap{
-        val size=dp(42);val image=Bitmap.createBitmap(size,size,Bitmap.Config.ARGB_8888)
-        val canvas=Canvas(image);val paint=Paint(Paint.ANTI_ALIAS_FLAG)
-        val path=Path().apply{
-            moveTo(size*.5f,size*.08f);lineTo(size*.86f,size*.9f);lineTo(size*.5f,size*.7f);lineTo(size*.14f,size*.9f);close()
-        }
-        paint.style=Paint.Style.STROKE;paint.color=S.PINK;paint.strokeWidth=size*.08f;canvas.drawPath(path,paint)
-        paint.style=Paint.Style.FILL;paint.color=Color.WHITE;canvas.drawPath(path,paint);return image
-    }
+    private var lastMotoFrameKey = ""
+
+    private fun carBitmap(keyOverride: String? = null): Bitmap =
+        PlayerIconAnimator.bitmapFor(this, PlayerIconAnimator.MODE_MOTO, keyOverride, 44)
     private val refresh=object:Runnable{
         override fun run(){
             val route=WebMotorGuide.route
@@ -307,9 +302,18 @@ class MotorWebNavActivity : AppCompatActivity() {
             }
             if(!g.lat.isNaN()){
                 val pose=LatLng(g.lat,g.lng)
-                if(marker==null)marker=map.map.addMarker(MarkerOptions().position(pose).anchor(.5f,.5f)
-                    .icon(BitmapDescriptorFactory.fromBitmap(carBitmap())).apply{setFlat(true)}.zIndex(5f).title("当前位置"))
-                else marker?.position=pose
+                val motoKey=PlayerIconAnimator.selectFrameKey(PlayerIconAnimator.MODE_MOTO,g.speed,g.bearing)
+                if(marker==null){
+                    lastMotoFrameKey=motoKey
+                    marker=map.map.addMarker(MarkerOptions().position(pose).anchor(.5f,.5f)
+                        .icon(BitmapDescriptorFactory.fromBitmap(carBitmap(motoKey))).apply{setFlat(true)}.zIndex(5f).title("当前位置"))
+                } else {
+                    marker?.position=pose
+                    if(motoKey!=lastMotoFrameKey){
+                        lastMotoFrameKey=motoKey
+                        marker?.setIcon(BitmapDescriptorFactory.fromBitmap(carBitmap(motoKey)))
+                    }
+                }
                 marker?.rotateAngle=360f-g.bearing
                 val poseKey="${g.lat}:${g.lng}:${g.bearing}"
                 if(follow && poseKey!=lastPose){lastPose=poseKey;map.map.moveCamera(CameraUpdateFactory.newCameraPosition(CameraPosition(pose,17f,0f,g.bearing)))}

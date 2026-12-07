@@ -603,6 +603,7 @@ object BleLink {
         MusicBridge.refresh(true)
         syncClock(true)
         MapFeeder.onLinkReady()            // v2.0
+        NaviBridge.syncVehicleMode()
         CallWatcher.syncDestinations(appContext)     // 蓝牙连接就绪时，主动向圆屏同步收藏地址 地图块和路线重发
     }
 

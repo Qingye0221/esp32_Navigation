@@ -257,6 +257,7 @@
 #include <esp_system.h>
 #include <driver/rtc_io.h>
 #include "IdlePowerOff.h"
+#include "PlayerSprites.h"
 #include <driver/spi_master.h>
 #include <BLEDevice.h>
 #include <BLEServer.h>
@@ -365,6 +366,7 @@ float navAngle = NAN;         // v1.8 路口实际转弯角度；NAN = 没有，
 unsigned long lastRxMs = 0;   // 最近一次收到任何消息的时间
 bool staleShown = false;      // 是否正在显示“数据中断”提示
 bool navDirty = false;        // 导航画面需要重画
+uint8_t navVehicleMode = 0;   // 0=汽车, 1=摩托车, 2=自行车, 3=步行（由手机端 #M 同步）
 
 int speedKmh = -1;            // 车速，-1 表示还没有
 int camLimit = 0, camDist = 0;
@@ -4287,17 +4289,10 @@ void mapFillPoly(const float *xs, const float *ys, int n, uint16_t c) {
   }
 }
 
-// 车头箭头（白色，深色描边）
+// 位置图标（多出行模式动态精灵：汽车/摩托车/自行车/步行）
 void drawPlayer(float x, float y) {
-  // v3.9 车头箭头缩小到原来的约 70%
-  const float T[4][2] = {{0, -13}, {-10, 10.5f}, {0, 5}, {10, 10.5f}};
-  for (int pass = 0; pass < 2; pass++) {
-    float k = pass == 0 ? 1.35f : 1.0f;
-    uint16_t c = pass == 0 ? C_BLACK : C_WHITE;
-    float yo = pass == 0 ? 1.0f : 0;
-    gfx->fillTriangle(x + T[0][0] * k, y + T[0][1] * k + yo, x + T[1][0] * k, y + T[1][1] * k + yo, x + T[2][0] * k, y + T[2][1] * k + yo, c);
-    gfx->fillTriangle(x + T[0][0] * k, y + T[0][1] * k + yo, x + T[2][0] * k, y + T[2][1] * k + yo, x + T[3][0] * k, y + T[3][1] * k + yo, c);
-  }
+  uint8_t sid = selectPlayerSprite(navVehicleMode, speedKmh, NAN, NAN, hdgRate, millis());
+  drawPlayerSpriteGfx(gfx, x, y, sid);
 }
 
 // ---- v2.7 上下弧形面板：和黑色外圈连成一体 ----
@@ -8964,6 +8959,11 @@ void handleText(const String &m) {
   if (m == "C") { stopArriveFx(); progReset(); resetNavState(); drawWaiting(WAIT_READY); return; }
 
   if (m.startsWith("#v,")) { speedKmh = m.substring(3).toInt(); navDirty = true; return; }
+  if (m.startsWith("#M,")) {
+    navVehicleMode = (uint8_t)constrain(m.substring(3).toInt(), 0, 3);
+    navDirty = true;
+    return;
+  }
   if (m.startsWith("#k")) {
     int c1 = m.indexOf(','), c2 = m.indexOf(',', c1 + 1);
     if (c1 > 0 && c2 > c1) {

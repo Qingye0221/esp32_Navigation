@@ -3,7 +3,9 @@
 #include "AppleMediaClient.h"
 #include "HidMediaKeys.h"
 #include "MapThemes.h"
+#include "PlayerSprites.h"
 int themeIdx = 1;                                  // 默认罪恶都市
+uint8_t navVehicleMode = 0;                        // 0=汽车, 1=摩托车, 2=自行车, 3=步行（由手机端 #M 同步）
 bool nightOn = false;                              // 夜间配色
 bool curveOn = false;                              // 弯道急缓上色
 int trailMode = 1;                                 // 走过的路线

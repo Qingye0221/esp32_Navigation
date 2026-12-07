@@ -179,6 +179,7 @@ final class WebMotorSession: ObservableObject {
     @Published var turnMetres = 0
     @Published var turnDirection = "S"
     @Published var remainingSeconds = 0
+    @Published var currentHeading: Double = 0
     private var watchdog: Timer?
     func start(_ route: MotorRoute, simulate: Bool) {
         guard route.points.count>=2,!route.steps.isEmpty,!NaviBridge.shared.navigating,
@@ -192,6 +193,8 @@ final class WebMotorSession: ObservableObject {
         announced = ""; status = simulate ? "模拟导航" : "定位导航"; token = UUID()
         UIApplication.shared.isIdleTimerDisabled = true
         MapFeeder.shared.onNaviStart(); BleLink.shared.send("C")
+        PlayerIconAnimator.shared.reset()
+        BleLink.shared.send("#M,\(route.request.bicycle ? PlayerIconAnimator.modeBike : PlayerIconAnimator.modeMoto)")
         MapFeeder.shared.prepareRoute(key: route.id.uuidString, coords: route.coords)
         WebRouteMetadata.shared.load(route)
         let sessionToken=token
@@ -292,6 +295,7 @@ final class WebMotorSession: ObservableObject {
         let ahead = at(min(cum.last ?? 0,progress+20))
         let geometryHeading = atan2((ahead.lng-p.lng)*cos(p.lat * .pi/180),ahead.lat-p.lat)*180 / .pi
         let heading = simulation ? geometryHeading : (realHeading ?? geometryHeading)
+        currentHeading = heading
         MapFeeder.shared.onLocation(lat: p.lat,lng: p.lng,bearing: heading,kmh: speed)
         _ = MapFeeder.shared.onRoute(key: route.id.uuidString,coords: route.coords,lights: [])
         BleLink.shared.send("#v,\(speed)")

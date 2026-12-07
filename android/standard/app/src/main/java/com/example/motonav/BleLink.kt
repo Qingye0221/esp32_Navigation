@@ -626,6 +626,7 @@ object BleLink {
         MusicBridge.refresh(true)
         syncClock(true)
         Brightness.forceSync()
+        NaviBridge.syncVehicleMode()
         MapFeeder.onLinkReady()            // v2.0 地图块和路线重发
     }
 
