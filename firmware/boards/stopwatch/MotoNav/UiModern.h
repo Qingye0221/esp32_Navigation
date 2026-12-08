@@ -396,19 +396,23 @@ static inline void drawThemedMapBackground() {
     aaDisc((float)CX, 120.0f, 3.0f, c_route);
     return;
   } else if (tid == ST_MARAUDER) {
-    // 活点地图：古老羊皮纸纹理 + 双线手绘道路 + 排线建筑平面图 + 交替脚印 + 暗红路线 + 夜间魔杖微光
+    // 活点地图：暖麦黄羊皮纸纹理 + 手绘起伏双线道路 + 排线建筑 + 折痕阴影 + 焦茶褐脚印
     MarauderMap::init();
     uint16_t paper = nightOn ? MarauderMap::C_NIGHT_CENTER : MarauderMap::C_PARCHMENT;
+    uint16_t roadF = nightOn ? MarauderMap::mix565(MarauderMap::C_NIGHT_CENTER, MarauderMap::C_PARCH_LIGHT, 90) : MarauderMap::C_ROAD_FILL;
     uint16_t inkDk = MarauderMap::C_INK_DARK;
     uint16_t inkMd = MarauderMap::C_INK_MID;
-    uint16_t bldgC = nightOn ? 0x9C69 : MarauderMap::C_BLDG_FILL;
-    // 羊皮纸纤维底纹
+    uint16_t bldgC = nightOn ? 0x9C68 : MarauderMap::C_BLDG_FILL;
+    // 羊皮纸底纹 + 左右折叠纸折痕微影
     for (int y = 0; y < H; y++) {
       uint16_t *row = fb + y * W;
       const int8_t *ptex = MarauderMap::parchmentTex;
       for (int x = 0; x < W; x++) {
         int8_t d = ptex ? ptex[((y & 127) << 7) | (x & 127)] : 0;
-        row[x] = MarauderMap::applyDelta565(paper, d);
+        int fold = 0;
+        if (abs(x - 154) < 6) fold = -(6 - abs(x - 154));
+        if (abs(x - 312) < 6) fold = -(6 - abs(x - 312));
+        row[x] = MarauderMap::applyDelta565(paper, (int8_t)(d + fold));
       }
     }
     // 排线建筑块
@@ -424,24 +428,38 @@ static inline void drawThemedMapBackground() {
         if (x0 <= x1 && y0 <= y1) gfx->drawLine(x0, y0, x1, y1, inkMd);
       }
     }
-    // 双线手绘墨水道路
-    for (int x = 58; x < W; x += 96) {
-      gfx->fillRect(x - 5, 0, 10, H, inkDk);
-      gfx->fillRect(x - 3, 0, 6, H, paper);
+    // 手绘轻微起伏的双线墨水道路（非机械直线）
+    for (int xr : {64, 174, 292, 392}) {
+      for (int y = 0; y < H; y++) {
+        int wv = (int)(1.8f * sinf(y * 0.045f + xr * 0.1f));
+        int xc = xr + wv;
+        for (int dx = -5; dx <= 5; dx++) {
+          int x = xc + dx;
+          if ((unsigned)x >= (unsigned)W) continue;
+          fb[y * W + x] = (abs(dx) >= 4) ? inkDk : roadF;
+        }
+      }
     }
-    for (int y = 64; y < H; y += 92) {
-      gfx->fillRect(0, y - 5, W, 10, inkDk);
-      gfx->fillRect(0, y - 3, W, 6, paper);
+    for (int yr : {72, 168, 268, 366}) {
+      for (int x = 0; x < W; x++) {
+        int wv = (int)(1.8f * sinf(x * 0.045f + yr * 0.1f));
+        int yc = yr + wv;
+        for (int dy = -5; dy <= 5; dy++) {
+          int y = yc + dy;
+          if ((unsigned)y >= (unsigned)H) continue;
+          fb[y * W + x] = (abs(dy) >= 4) ? inkDk : roadF;
+        }
+      }
     }
     // 暗红墨水路线与古典蜡封终点
     gfx->fillRect(CX - 3, 154, 6, 118, c_route);
     gfx->fillRect(CX - 3, 151, 106, 6, c_route);
     MarauderMap::drawDestSeal(gfx, (float)(CX + 102), 154.0f, false, 0.0f, nightOn);
-    // 几枚交替动态小脚印预览
+    // 醒目的焦茶褐交替魔法脚印预览
     uint16_t fpCol = nightOn ? MarauderMap::C_NIGHT_TEXT : inkDk;
-    MarauderMap::stampFootprintFb(fb, W, H, (float)(CX - 7), 332.0f, 0.0f, true,  fpCol, 150, 1.0f, nightOn, CX, CX);
-    MarauderMap::stampFootprintFb(fb, W, H, (float)(CX + 7), 308.0f, 0.0f, false, fpCol, 195, 1.0f, nightOn, CX, CX);
-    MarauderMap::stampFootprintFb(fb, W, H, (float)(CX - 7), 284.0f, 0.0f, true,  fpCol, 235, 1.0f, nightOn, CX, CX);
+    MarauderMap::stampFootprintFb(fb, W, H, (float)(CX - 8), 336.0f, 0.0f, true,  fpCol, 170, 1.35f, nightOn, CX, CX);
+    MarauderMap::stampFootprintFb(fb, W, H, (float)(CX + 8), 308.0f, 0.0f, false, fpCol, 215, 1.35f, nightOn, CX, CX);
+    MarauderMap::stampFootprintFb(fb, W, H, (float)(CX - 8), 280.0f, 0.0f, true,  fpCol, 245, 1.35f, nightOn, CX, CX);
     // 应用夜间魔杖照明 / 日间旧纸边缘
     for (int y = 0; y < H; y++) {
       uint16_t *row = fb + y * W;

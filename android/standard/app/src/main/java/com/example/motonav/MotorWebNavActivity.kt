@@ -47,7 +47,8 @@ class MotorWebNavActivity : AppCompatActivity() {
     private fun dp(v:Int)=S.dpi(this,v)
     private val handler=Handler(Looper.getMainLooper())
     private lateinit var root:FrameLayout
-    private lateinit var map:MapView
+    private var map:MapView? = null
+    private var osmMap:OsmMapView? = null
     private lateinit var turnCard:LinearLayout
     private lateinit var arrowBox:FrameLayout
     private lateinit var arrow:TurnArrowView
@@ -86,12 +87,21 @@ class MotorWebNavActivity : AppCompatActivity() {
         }
         window.navigationBarColor=Color.TRANSPARENT
         root=FrameLayout(this).apply{setBackgroundColor(S.BG)}
-        map=MapView(this);map.onCreate(savedInstanceState)
-        map.map.uiSettings.apply{isZoomControlsEnabled=false;isCompassEnabled=false;isScaleControlsEnabled=true}
-        map.map.setOnMapTouchListener{event->
-            if(event.actionMasked==MotionEvent.ACTION_MOVE && follow){follow=false;styleControls()}
+        if(WebMotorGuide.osmMode){
+            osmMap=OsmMapView(this).apply{
+                nightMode=MapFeeder.nightNow
+                onUserPan={ if(follow){follow=false;styleControls()} }
+            }
+            root.addView(osmMap,FrameLayout.LayoutParams(-1,-1))
+        } else {
+            val m=MapView(this);m.onCreate(savedInstanceState)
+            m.map.uiSettings.apply{isZoomControlsEnabled=false;isCompassEnabled=false;isScaleControlsEnabled=true}
+            m.map.setOnMapTouchListener{event->
+                if(event.actionMasked==MotionEvent.ACTION_MOVE && follow){follow=false;styleControls()}
+            }
+            map=m
+            root.addView(m,FrameLayout.LayoutParams(-1,-1))
         }
-        root.addView(map,FrameLayout.LayoutParams(-1,-1))
         root.addView(View(this).apply{
             background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                 intArrayOf(Color.parseColor("#990E0A14"),Color.TRANSPARENT))
@@ -257,16 +267,26 @@ class MotorWebNavActivity : AppCompatActivity() {
     }
     private fun overview(){
         val r=WebMotorGuide.route ?:return
+        val om=osmMap
+        if(om!=null){
+            om.post{
+                val topPad=(if(::turnCard.isInitialized) turnCard.bottom else dp(120))+dp(20)
+                val botPad=(if(::bottomCard.isInitialized)(root.height-bottomCard.top).coerceAtLeast(dp(100)) else dp(140))+dp(20)
+                om.fitBounds(r.points,topPad,botPad)
+            }
+            return
+        }
+        val m=map ?: return
         val bounds=LatLngBounds.Builder();r.points.forEach{bounds.include(LatLng(it[0],it[1]))}
-        map.post{
-            runCatching{map.map.moveCamera(CameraUpdateFactory.newLatLngBoundsRect(bounds.build(),dp(28),dp(28),
+        m.post{
+            runCatching{m.map.moveCamera(CameraUpdateFactory.newLatLngBoundsRect(bounds.build(),dp(28),dp(28),
                 turnCard.bottom+dp(20),(root.height-bottomCard.top).coerceAtLeast(dp(100))+dp(20)))}
         }
     }
     private var lastMotoFrameKey = ""
 
     private fun carBitmap(keyOverride: String? = null): Bitmap =
-        PlayerIconAnimator.bitmapFor(this, PlayerIconAnimator.MODE_MOTO, keyOverride, 44)
+        PlayerIconAnimator.bitmapFor(this, WebMotorGuide.playerMode, keyOverride, 44)
     private val refresh=object:Runnable{
         override fun run(){
             val route=WebMotorGuide.route
@@ -283,8 +303,8 @@ class MotorWebNavActivity : AppCompatActivity() {
                     intArrayOf(S.AMBER,Color.parseColor("#FF7A3D"))).apply{cornerRadius=S.dp(this@MotorWebNavActivity,18f)}
                     else S.gradient(this@MotorWebNavActivity,18f)
             }
-            val normal=g.status.startsWith("网页摩托车")
-            val state=if(normal){if(g.simulation){if(g.paused)"模拟已暂停" else "模拟导航"}else"摩托车导航"}else g.status
+            val normal=g.status.startsWith("网页摩托车") || g.status.startsWith("OSM")
+            val state=if(normal){if(g.simulation){if(g.paused)"模拟已暂停" else "模拟导航"}else if(g.osmMode)"OSM 导航" else "摩托车导航"}else g.status
             statusText.text="$state · ${if(BleLink.verified)"圆屏已连接" else "圆屏未连接"}"
             statusText.setTextColor(if(!normal && !g.arrived)S.AMBER else S.SUB)
             speedNumber.text=if(g.lat.isNaN())"--" else "${g.speed}"
@@ -293,45 +313,63 @@ class MotorWebNavActivity : AppCompatActivity() {
             etaText.text=if(g.arrived)route.request.end.name else
                 "%02d:%02d 预计到达".format(cal.get(Calendar.HOUR_OF_DAY),cal.get(Calendar.MINUTE))
             arrivedCard.visibility=if(g.arrived)View.VISIBLE else View.GONE
-            if(mapNight!=MapFeeder.nightNow){mapNight=MapFeeder.nightNow;map.map.mapType=if(mapNight==true)AMap.MAP_TYPE_NIGHT else AMap.MAP_TYPE_NORMAL}
-            if(route.key!=shownRoute){
-                shownRoute=route.key;poly?.remove()
-                poly=map.map.addPolyline(PolylineOptions().addAll(route.points.map{LatLng(it[0],it[1])})
-                    .width(dp(7).toFloat()).color(S.PINK).zIndex(1f))
-                lastPose="";if(!follow || g.lat.isNaN())overview()
-            }
-            if(!g.lat.isNaN()){
-                val pose=LatLng(g.lat,g.lng)
-                val motoKey=PlayerIconAnimator.selectFrameKey(PlayerIconAnimator.MODE_MOTO,g.speed,g.bearing)
-                if(marker==null){
-                    lastMotoFrameKey=motoKey
-                    marker=map.map.addMarker(MarkerOptions().position(pose).anchor(.5f,.5f)
-                        .icon(BitmapDescriptorFactory.fromBitmap(carBitmap(motoKey))).apply{setFlat(true)}.zIndex(5f).title("当前位置"))
-                } else {
-                    marker?.position=pose
-                    if(motoKey!=lastMotoFrameKey){
-                        lastMotoFrameKey=motoKey
-                        marker?.setIcon(BitmapDescriptorFactory.fromBitmap(carBitmap(motoKey)))
+            val om=osmMap
+            if(om!=null){
+                if(mapNight!=MapFeeder.nightNow){mapNight=MapFeeder.nightNow;om.nightMode=(mapNight==true)}
+                if(route.key!=shownRoute){
+                    shownRoute=route.key
+                    om.setRoutes(listOf(route),0)
+                    lastPose="";if(!follow || g.lat.isNaN())overview()
+                }
+                if(!g.lat.isNaN()){
+                    om.updateVehicle(g.lat,g.lng,g.bearing,g.playerMode,g.speed,follow)
+                }
+            } else {
+                val m=map
+                if(m!=null){
+                    if(mapNight!=MapFeeder.nightNow){mapNight=MapFeeder.nightNow;m.map.mapType=if(mapNight==true)AMap.MAP_TYPE_NIGHT else AMap.MAP_TYPE_NORMAL}
+                    if(route.key!=shownRoute){
+                        shownRoute=route.key;poly?.remove()
+                        poly=m.map.addPolyline(PolylineOptions().addAll(route.points.map{LatLng(it[0],it[1])})
+                            .width(dp(7).toFloat()).color(S.PINK).zIndex(1f))
+                        lastPose="";if(!follow || g.lat.isNaN())overview()
+                    }
+                    if(!g.lat.isNaN()){
+                        val pose=LatLng(g.lat,g.lng)
+                        val iconKey=PlayerIconAnimator.selectFrameKey(g.playerMode,g.speed,g.bearing)
+                        if(marker==null){
+                            lastMotoFrameKey=iconKey
+                            marker=m.map.addMarker(MarkerOptions().position(pose).anchor(.5f,.5f)
+                                .icon(BitmapDescriptorFactory.fromBitmap(carBitmap(iconKey))).apply{setFlat(true)}.zIndex(5f).title("当前位置"))
+                        } else {
+                            marker?.position=pose
+                            if(iconKey!=lastMotoFrameKey){
+                                lastMotoFrameKey=iconKey
+                                marker?.setIcon(BitmapDescriptorFactory.fromBitmap(carBitmap(iconKey)))
+                            }
+                        }
+                        marker?.rotateAngle=360f-g.bearing
+                        val poseKey="${g.lat}:${g.lng}:${g.bearing}"
+                        if(follow && poseKey!=lastPose){lastPose=poseKey;m.map.moveCamera(CameraUpdateFactory.newCameraPosition(CameraPosition(pose,17f,0f,g.bearing)))}
                     }
                 }
-                marker?.rotateAngle=360f-g.bearing
-                val poseKey="${g.lat}:${g.lng}:${g.bearing}"
-                if(follow && poseKey!=lastPose){lastPose=poseKey;map.map.moveCamera(CameraUpdateFactory.newCameraPosition(CameraPosition(pose,17f,0f,g.bearing)))}
             }
-            styleControls();handler.postDelayed(this,500)
+            styleControls();handler.postDelayed(this,100)
         }
     }
     private fun showStatusDetails(){
-        AlertDialog.Builder(this).setTitle("摩托车导航状态")
-            .setMessage("${WebMotorGuide.status}\n${MapFeeder.loadingStatus()}\n\n此实验使用网页摩托车路线。车道、电子眼、道路限速和红绿灯秒数未提供，预计到达时间按路线进度估算。")
+        AlertDialog.Builder(this).setTitle(if(WebMotorGuide.osmMode)"OSM 导航状态" else "摩托车导航状态")
+            .setMessage("${WebMotorGuide.status}\n${MapFeeder.loadingStatus()}\n\n" +
+                if(WebMotorGuide.osmMode)"当前使用 OSM 全球路线与原生矢量/瓦片渲染，零高德 SDK 依赖。"
+                else "此实验使用网页摩托车路线。车道、电子眼、道路限速和红绿灯秒数未提供，预计到达时间按路线进度估算。")
             .setPositiveButton("知道了",null).show()
     }
     private fun confirmExit(){
-        AlertDialog.Builder(this).setMessage("结束这次摩托车导航？")
+        AlertDialog.Builder(this).setMessage("结束这次导航？")
             .setPositiveButton("结束"){_,_->WebMotorGuide.stop();finish()}.setNegativeButton("继续导航",null).show()
     }
-    override fun onResume(){super.onResume();if(::map.isInitialized)map.onResume()}
-    override fun onPause(){if(::map.isInitialized)map.onPause();super.onPause()}
-    override fun onSaveInstanceState(out:Bundle){if(::map.isInitialized)map.onSaveInstanceState(out);super.onSaveInstanceState(out)}
-    override fun onDestroy(){handler.removeCallbacksAndMessages(null);if(::map.isInitialized)map.onDestroy();super.onDestroy()}
+    override fun onResume(){super.onResume();map?.onResume()}
+    override fun onPause(){map?.onPause();super.onPause()}
+    override fun onSaveInstanceState(out:Bundle){map?.onSaveInstanceState(out);super.onSaveInstanceState(out)}
+    override fun onDestroy(){handler.removeCallbacksAndMessages(null);map?.onDestroy();super.onDestroy()}
 }

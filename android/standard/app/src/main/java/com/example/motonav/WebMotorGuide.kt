@@ -35,10 +35,13 @@ object WebMotorGuide {
     @Volatile var bearing = 0f; private set
     private var tracker: MotorTrack? = null
     private var location: AMapLocationClient? = null
-    private var osmMode = false
+    @Volatile var osmMode = false; private set
+    @Volatile var playerMode = PlayerIconAnimator.MODE_MOTO; private set
     private var osmProfile = 0
     private var sysLoc: LocationManager? = null
     private var sysListener: LocationListener? = null
+    private var lastPoseSentAt = 0L
+    private var lastHudSentAt = 0L
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private var generation = 0
@@ -76,19 +79,19 @@ object WebMotorGuide {
         remaining = chosen.distance; remainingS = chosen.seconds
         instruction = "等待定位"; status = if (emulate) "OSM 模拟导航" else "正在获取系统 GPS 定位…"
         routeSent = ""; roadSent = ""; footerSent = ""; lastVoice = ""; lastRetryAt = -30_000L
+        lastPoseSentAt = 0L; lastHudSentAt = 0L
         requestInFlight = false; rerouting = false
         viaProgress = chosen.request.vias.map { tracker!!.nearestProgress(it.lat, it.lng) }
         MapFeeder.onNaviStart(); MapFeeder.setGhost(null)
         BleLink.send("#z,0"); BleLink.send("#j"); BleLink.send("#k"); BleLink.send("#g"); BleLink.send("#c")
         BleLink.send("#y,0"); BleLink.send("#x,0")
         PlayerIconAnimator.reset()
-        val pMode = when (travelMode) {
-            1 -> PlayerIconAnimator.MODE_BIKE
-            3 -> PlayerIconAnimator.MODE_WALK
-            2 -> PlayerIconAnimator.MODE_MOTO
+        playerMode = when (travelMode) {
+            LocalRouting.BICYCLE -> PlayerIconAnimator.MODE_BIKE
+            LocalRouting.WALK -> PlayerIconAnimator.MODE_WALK
             else -> PlayerIconAnimator.MODE_CAR
         }
-        BleLink.send("#M,$pMode")
+        BleLink.send("#M,$playerMode")
         RideRecorder.start("OSM导航", chosen.request.end.name, emulate)
         NaviVoice.load(context)
         NaviVoice.muted = context.getSharedPreferences("motonav", 0).getBoolean("nav_muted", false)
@@ -136,6 +139,9 @@ object WebMotorGuide {
     fun start(context: Context, chosen: WebMotorRoute, emulate: Boolean) {
         stop(false)
         osmMode = false
+        playerMode = PlayerIconAnimator.MODE_MOTO
+        lastPoseSentAt = 0L
+        lastHudSentAt = 0L
         NaviBridge.prepareWebMotorNavigation()
         generation++
         route = chosen; tracker = chosen.tracker(); active = true; arrived = false
@@ -196,7 +202,7 @@ object WebMotorGuide {
                 status = "GPS 信号弱，导航进度已暂停，等待新定位"
                 BleLink.send("#x,1")
             }
-            main.postDelayed(this,1000)
+            main.postDelayed(this, if (simulation && !paused) 100L else 1000L)
         }
     }
 
@@ -205,18 +211,24 @@ object WebMotorGuide {
     private fun offer(la: Double, lo: Double, accuracy: Double, mps: Double, heading: Float, wall: Long) {
         if (!active) return
         val track = tracker ?: return
-        val result = track.update(la,lo,accuracy,mps,SystemClock.elapsedRealtime())
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val result = track.update(la,lo,accuracy,mps,nowElapsed)
         if (result == null) { status = "定位精度不足或位置跳变，等待有效定位"; return }
-        lat=la; lng=lo; bearing=heading; lastFixAt=SystemClock.elapsedRealtime(); hasFix=true
+        lat=la; lng=lo; bearing=heading; lastFixAt=nowElapsed; hasFix=true
         speed=(mps*3.6).roundToInt().coerceIn(0,250); tripMax=maxOf(tripMax,speed)
         if (!lastLat.isNaN()) {
             val d=MotorTrack.distance(lastLat,lastLng,la,lo)
             if (d<300) tripM+=d
         }
         lastLat=la; lastLng=lo; progress=result.progress
-        if (!simulation) RideRecorder.onFix(la,lo,wall,System.currentTimeMillis(),accuracy,speed.toDouble())
+        if (!simulation && nowElapsed - lastHudSentAt >= 950L) {
+            RideRecorder.onFix(la,lo,wall,System.currentTimeMillis(),accuracy,speed.toDouble())
+        }
         Brightness.updateLocation(la,lo)
-        MapFeeder.onLocation(la,lo,heading,speed)
+        if (nowElapsed - lastPoseSentAt >= 180L || result.arrived) {
+            lastPoseSentAt = nowElapsed
+            MapFeeder.onLocation(la,lo,heading,speed)
+        }
         val r=route ?: return
         if (routeSent!=r.key && MapFeeder.onRoute(r.key,r.points)) routeSent=r.key
         val stepIndex=r.steps.indexOfFirst { track.cum[it.endIndex] > result.progress + 2 }.let { if (it<0) r.steps.lastIndex else it }
@@ -232,26 +244,29 @@ object WebMotorGuide {
             else "沿${step.road.ifBlank { "当前道路" }}行驶"
         val lights=r.steps.drop(stepIndex).sumOf { it.lights }
         status=when {
-            requestInFlight -> "偏航，正在重新规划摩托车路线…"
+            requestInFlight -> "偏航，正在重新规划路线…"
             result.offRoute -> "已偏离路线 · 距路线 ${result.offset.roundToInt()} 米"
-            simulation -> "网页摩托车模拟 · ${simulationKmh} km/h"
-            else -> "网页摩托车导航 · 定位精度 ${accuracy.roundToInt()} 米"
+            simulation -> (if (osmMode) "OSM 模拟" else "网页摩托车模拟") + " · ${simulationKmh} km/h"
+            else -> (if (osmMode) "OSM 导航" else "网页摩托车导航") + " · 定位精度 ${accuracy.roundToInt()} 米"
         }
-        BleLink.send("#x,0"); BleLink.send("#v,$speed")
-        if (!result.offRoute) {
-            BleLink.send("$direction,$turnMeters")
-            val text=instruction.take(160)
-            if (text!=roadSent) { roadSent=text; sendText(0,text,290,26f,18f) }
-            val calendar=Calendar.getInstance().apply { add(Calendar.SECOND,remainingS) }
-            val hhmm=calendar.get(Calendar.HOUR_OF_DAY)*100+calendar.get(Calendar.MINUTE)
-            BleLink.send("#e,$remaining,$hhmm,$lights")
-            val foot="${"%.1f".format(remaining/1000.0)}km · ${"%02d:%02d".format(hhmm/100,hhmm%100)}到达"
-            if (foot!=footerSent) { footerSent=foot; sendText(1,foot,240,19f,15f) }
-            val bucket=when { turnMeters<=30 -> 0; turnMeters<=100 -> 1; turnMeters<=300 -> 2; turnMeters<=800 -> 3; else -> 4 }
-            val voice="${r.key}:$stepIndex:$bucket"
-            if (voice!=lastVoice) {
-                lastVoice=voice
-                if (!NaviVoice.muted) NaviVoice.speak(if (bucket<4) "前方${turnMeters}米，$instruction" else instruction)
+        if (nowElapsed - lastHudSentAt >= 950L || result.arrived) {
+            lastHudSentAt = nowElapsed
+            BleLink.send("#x,0"); BleLink.send("#v,$speed")
+            if (!result.offRoute) {
+                BleLink.send("$direction,$turnMeters")
+                val text=instruction.take(160)
+                if (text!=roadSent) { roadSent=text; sendText(0,text,290,26f,18f) }
+                val calendar=Calendar.getInstance().apply { add(Calendar.SECOND,remainingS) }
+                val hhmm=calendar.get(Calendar.HOUR_OF_DAY)*100+calendar.get(Calendar.MINUTE)
+                BleLink.send("#e,$remaining,$hhmm,$lights")
+                val foot="${"%.1f".format(remaining/1000.0)}km · ${"%02d:%02d".format(hhmm/100,hhmm%100)}到达"
+                if (foot!=footerSent) { footerSent=foot; sendText(1,foot,240,19f,15f) }
+                val bucket=when { turnMeters<=30 -> 0; turnMeters<=100 -> 1; turnMeters<=300 -> 2; turnMeters<=800 -> 3; else -> 4 }
+                val voice="${r.key}:$stepIndex:$bucket"
+                if (voice!=lastVoice) {
+                    lastVoice=voice
+                    if (!NaviVoice.muted) NaviVoice.speak(if (bucket<4) "前方${turnMeters}米，$instruction" else instruction)
+                }
             }
         }
         if (result.arrived) complete()

@@ -1055,7 +1055,7 @@ void rasterViceRows(int y0, int y1, int step) {
 }
 
 // 活点地图双核手绘羊皮纸光栅着色器：
-// 世界坐标绑定羊皮纸底纹 + 道路双线墨水描边 + 建筑平面图斜线排线 + 水域波浪 + 绿地树冠 + 夜间魔杖发光
+// 世界坐标绑定羊皮纸底纹 + 平滑手绘坐标微扰 + 钢笔浓淡双线墨水 + 建筑平面图排线 + 水域波浪 + 夜间魔杖发光
 __attribute__((optimize("O3")))
 void rasterMarauderRows(int y0, int y1, int step) {
   uint16_t *fb = RM.fb;
@@ -1068,17 +1068,18 @@ void rasterMarauderRows(int y0, int y1, int step) {
   const int backU = backU16 >> 16, backV = backV16 >> 16;
   const float R = 233.0f;
   const int8_t *ptex = MarauderMap::parchmentTex;
+  const int8_t *wlut = MarauderMap::warpLut;
   const bool night = nightOn;
   const int lightCx = CX, lightCy = (int)lroundf(effectiveMapPy);
   const uint8_t breath = (uint8_t)(10 + 6 * sinf(millis() * 0.0016f));
 
   const uint16_t cPaper  = night ? MarauderMap::C_NIGHT_CENTER : MarauderMap::C_PARCHMENT;
-  const uint16_t cRoadIn = night ? MarauderMap::mix565(MarauderMap::C_NIGHT_CENTER, MarauderMap::C_INK_MID, 65) : MarauderMap::C_ROAD_FILL;
-  const uint16_t cInkDk  = night ? MarauderMap::C_INK_DARK : MarauderMap::C_INK_DARK;
-  const uint16_t cInkMd  = night ? 0x6246 : MarauderMap::C_INK_MID;
-  const uint16_t cWater  = night ? 0x7BF0 : MarauderMap::C_WATER_BASE;
-  const uint16_t cPark   = night ? 0x9C8A : MarauderMap::C_PARK_BASE;
-  const uint16_t cBldg   = night ? 0x9C69 : MarauderMap::C_BLDG_FILL;
+  const uint16_t cRoadIn = night ? MarauderMap::mix565(MarauderMap::C_NIGHT_CENTER, MarauderMap::C_PARCH_LIGHT, 90) : MarauderMap::C_ROAD_FILL;
+  const uint16_t cInkDk  = MarauderMap::C_INK_DARK;
+  const uint16_t cInkMd  = night ? 0x6A65 : MarauderMap::C_INK_MID;
+  const uint16_t cWater  = night ? 0x8C6B : MarauderMap::C_WATER_BASE;
+  const uint16_t cPark   = night ? 0x9C88 : MarauderMap::C_PARK_BASE;
+  const uint16_t cBldg   = night ? 0x9C68 : MarauderMap::C_BLDG_FILL;
   const bool drawHatch   = (sc >= 0.30f);
 
   const uint8_t *fBuf = rasterBuf;
@@ -1098,11 +1099,17 @@ void rasterMarauderRows(int y0, int y1, int step) {
     uint16_t *row = fb + y * LCD_WIDTH;
 
     for (int x = xa; x <= xb; x++, U += DU, V += DV) {
-      int32_t ui = U >> 16, vi = V >> 16;
-      // 世界坐标（按源图格绑定，平移旋转时纸纹自然随动）
-      int32_t wu = ui + (rasX0 >> 1);
-      int32_t wv = vi - (rasY0 >> 1);
+      int32_t ui0 = U >> 16, vi0 = V >> 16;
+      // 世界坐标（按源图格绑定，平移旋转时纸纹与手绘微扰自然随动）
+      int32_t wu = ui0 + (rasX0 >> 1);
+      int32_t wv = vi0 - (rasY0 >> 1);
       int8_t pDelta = ptex ? ptex[((wv & 127) << 7) | (wu & 127)] : 0;
+
+      // 平滑手绘坐标微扰（约 ±0.52 源像素）：消除笔直硬边，保留真实几何拓扑
+      int32_t jx = (int32_t)wlut[((wv & 63) << 6) | (wu & 63)] * 850;
+      int32_t jy = (int32_t)wlut[(((wv + 23) & 63) << 6) | ((wu + 41) & 63)] * 850;
+      int32_t ui = (U + jx) >> 16;
+      int32_t vi = (V + jy) >> 16;
 
       uint8_t idx = 0;
       uint8_t iL = 0, iR = 0, iU = 0, iD = 0;
@@ -1122,22 +1129,27 @@ void rasterMarauderRows(int y0, int y1, int step) {
 
       uint16_t col;
       if (idx == 1) {
-        // 道路：手绘双线墨水轮廓 + 较浅暖羊皮纸路芯
-        bool edge = (iL != 1 || iR != 1 || iU != 1 || iD != 1);
-        if (edge) {
-          col = MarauderMap::applyDelta565(cInkDk, (int8_t)(pDelta >> 2));
+        // 道路：柔和蘸水笔双线墨水轮廓 + 亮暖羊皮纸路芯
+        int edgeCnt = (iL != 1) + (iR != 1) + (iU != 1) + (iD != 1);
+        if (edgeCnt > 0) {
+          // 笔压随世界坐标缓慢变化，模拟钢笔浓淡与渗墨
+          uint32_t press = (uint32_t)(165 + ((pDelta + 22) * 2));
+          if (edgeCnt >= 2) { press += 35u; if (press > 235u) press = 235u; }
+          uint16_t inkTone = MarauderMap::mix565(cInkMd, cInkDk, press);
+          col = MarauderMap::mix565(cRoadIn, inkTone, press);
         } else {
-          // 道路内部微弱笔触波动，呈现古典钢笔路感
-          int32_t w1 = ((wu * 7 + wv * 13) & 63);
-          col = (w1 == 0) ? MarauderMap::mix565(cRoadIn, cInkMd, 60) : MarauderMap::applyDelta565(cRoadIn, (int8_t)(pDelta >> 1));
+          col = MarauderMap::applyDelta565(cRoadIn, (int8_t)(pDelta >> 1));
         }
       } else if (idx >= 4 && idx <= 7) {
-        // 建筑平面图：深褐轮廓 + 45度斜线排线
-        bool isOutline = (idx == 5 || idx == 7 || iL < 4 || iR < 4 || iU < 4 || iD < 4);
+        // 建筑平面图：柔和焦茶褐轮廓 + 细腻 45° 斜线排线
+        int bEdge = (iL < 4) + (iR < 4) + (iU < 4) + (iD < 4);
+        bool isOutline = (idx == 5 || idx == 7 || bEdge > 0);
         if (isOutline) {
-          col = MarauderMap::applyDelta565(cInkDk, (int8_t)(pDelta >> 2));
+          uint32_t press = (uint32_t)(155 + ((pDelta + 22) * 2));
+          if (press > 230u) press = 230u;
+          col = MarauderMap::mix565(cBldg, cInkDk, press);
         } else if (drawHatch && (((wu + wv) & 5) == 0)) {
-          col = MarauderMap::mix565(cBldg, cInkMd, 130);
+          col = MarauderMap::mix565(cBldg, cInkMd, 115);
         } else {
           col = MarauderMap::applyDelta565(cBldg, pDelta);
         }
@@ -1145,10 +1157,10 @@ void rasterMarauderRows(int y0, int y1, int step) {
         // 水域：次级墨水岸线 + 手绘短波浪线
         bool shore = (iL != 3 || iR != 3 || iU != 3 || iD != 3);
         if (shore) {
-          col = cInkMd;
+          col = MarauderMap::mix565(cWater, cInkMd, 175);
         } else {
           int wave = ((wv & 7) == ((wu >> 2) & 1)) && ((wu & 15) < 9);
-          col = wave ? MarauderMap::mix565(cWater, cInkMd, 115) : MarauderMap::applyDelta565(cWater, (int8_t)(pDelta >> 1));
+          col = wave ? MarauderMap::mix565(cWater, cInkMd, 105) : MarauderMap::applyDelta565(cWater, (int8_t)(pDelta >> 1));
         }
       } else if (idx == 2) {
         // 公园/林地：稀疏手绘微型树冠点簇
@@ -1157,13 +1169,13 @@ void rasterMarauderRows(int y0, int y1, int step) {
         int tx = 3 + (int)(th & 7), ty = 3 + (int)((th >> 3) & 7);
         int ddx = gx - tx, ddy = gy - ty;
         int d2 = ddx * ddx + ddy * ddy;
-        if (d2 == 4 || d2 == 5 || (d2 == 0)) {
-          col = MarauderMap::mix565(cPark, cInkMd, 135);
+        if (d2 == 4 || d2 == 5 || d2 == 0) {
+          col = MarauderMap::mix565(cPark, cInkMd, 125);
         } else {
           col = MarauderMap::applyDelta565(cPark, pDelta);
         }
       } else {
-        // 基础羊皮纸街区底纸
+        // 基础暖麦黄羊皮纸底纸
         col = MarauderMap::applyDelta565(cPaper, pDelta);
       }
 

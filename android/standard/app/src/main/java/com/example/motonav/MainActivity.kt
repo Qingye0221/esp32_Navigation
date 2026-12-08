@@ -655,63 +655,16 @@ class MainActivity : AppCompatActivity() {
         openPlan(t.name ?: "目的地", sub, p.latitude, p.longitude)
     }
 
-    /** OSM 全球算路弹窗（免高德 Key，基于 OSRM） */
+    /** OSM 路线规划与预览页（免高德 Key，基于原生 OsmMapView + OSRM） */
     private fun openOsmPlan(place: OsmRoutingClient.OsmPlace) {
         hideKeyboard()
         if (!hasPermissions()) { requestAllPermissions(); return }
-        val rawLoc = lastKnownLocation()
-        if (rawLoc == null) {
-            toast("暂未获取到当前位置，请打开手机 GPS 后重试")
-            return
-        }
-        val startGcj = MapGeo.wgsToGcj(rawLoc.first, rawLoc.second)
-        val loading = android.app.AlertDialog.Builder(this, NavStyle.dialogTheme())
-            .setTitle("正在规划 OSM 路线…")
-            .setMessage("目的地：${place.name}")
-            .setCancelable(false)
-            .show()
-
-        Thread {
-            val res = runCatching {
-                OsmRoutingClient.route(startGcj[0], startGcj[1], place.lat, place.lng, place.name, directRouteMode)
-            }
-            handler.post {
-                if (isFinishing || isDestroyed) return@post
-                loading.dismiss()
-                res.onSuccess { routes ->
-                    val chosen = routes.first()
-                    val kmStr = "%.1f 公里".format(chosen.distance / 1000.0)
-                    val minStr = "${maxOf(1, chosen.seconds / 60)} 分钟"
-                    val modeName = when (directRouteMode) {
-                        1 -> "骑行"
-                        3 -> "步行"
-                        2 -> "摩托车"
-                        else -> "驾车"
-                    }
-                    android.app.AlertDialog.Builder(this, NavStyle.dialogTheme())
-                        .setTitle("OSM $modeName 路线已就绪")
-                        .setMessage("目的地：${place.name}\n全长：$kmStr · 预计 $minStr")
-                        .setPositiveButton("开始导航") { _, _ ->
-                            if (!NavService.running) NavService.start(this)
-                            WebMotorGuide.startOsm(this, chosen, directRouteMode, emulate = false)
-                            startActivity(Intent(this, MotorWebNavActivity::class.java))
-                        }
-                        .setNeutralButton("模拟导航") { _, _ ->
-                            if (!NavService.running) NavService.start(this)
-                            WebMotorGuide.startOsm(this, chosen, directRouteMode, emulate = true)
-                            startActivity(Intent(this, MotorWebNavActivity::class.java))
-                        }
-                        .setNegativeButton("取消", null)
-                        .show()
-                }.onFailure { e ->
-                    android.app.AlertDialog.Builder(this, NavStyle.dialogTheme())
-                        .setTitle("OSM 算路失败")
-                        .setMessage(e.message ?: "请检查网络连接")
-                        .setPositiveButton("知道了", null)
-                        .show()
-                }
-            }
-        }.start()
+        startActivity(Intent(this, OsmRoutePlanActivity::class.java)
+            .putExtra(OsmRoutePlanActivity.EXTRA_NAME, place.name)
+            .putExtra(OsmRoutePlanActivity.EXTRA_ADDR, place.address)
+            .putExtra(OsmRoutePlanActivity.EXTRA_LAT, place.lat)
+            .putExtra(OsmRoutePlanActivity.EXTRA_LNG, place.lng)
+            .putExtra(OsmRoutePlanActivity.EXTRA_MODE, directRouteMode))
     }
 
     /** 选好目的地：打开选路线页，直接开始规划（不再经过搜索页） */

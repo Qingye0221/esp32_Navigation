@@ -12,31 +12,33 @@
 
 namespace MarauderMap {
 
-// ---- 调色板常量 (RGB565) ----
-static constexpr uint16_t C_PARCHMENT   = 0xDE33; // #D9C49B 羊皮纸底色
-static constexpr uint16_t C_SHADOW      = 0xAC6C; // #A98C61 纸张阴影
-static constexpr uint16_t C_INK_DARK    = 0x49A5; // #49372A 深色墨水
-static constexpr uint16_t C_INK_MID     = 0x8309; // #806348 次级墨水
-static constexpr uint16_t C_INK_LIGHT   = 0xB4CE; // #B39A72 浅色线稿
-static constexpr uint16_t C_ACCENT      = 0x81E6; // #843F35 导航强调（暗红）
-static constexpr uint16_t C_GOLD        = 0xB449; // #B18A48 魔法强调（暖金）
-static constexpr uint16_t C_WATER_BASE  = 0xA591; // 低饱和旧纸水系
-static constexpr uint16_t C_PARK_BASE   = 0xC5CE; // 低饱和旧纸植被
-static constexpr uint16_t C_ROAD_FILL   = 0xCCB0; // 手绘双线道路内芯（略浅于暗墨、略深/暖于底纸）
-static constexpr uint16_t C_BLDG_FILL   = 0xCE10; // 建筑平面图底色
-static constexpr uint16_t C_HALO_DAY    = 0xEF19; // 日间文字暖羊皮纸描边（非纯白）
+// ---- 调色板常量 (RGB565) - 暖麦黄古老羊皮纸 + 焦茶褐墨水（去粉红，对齐参考图）----
+static constexpr uint16_t C_PARCHMENT   = 0xDDCE; // #D8B979 经典暖麦黄羊皮纸底色
+static constexpr uint16_t C_PARCH_LIGHT = 0xE651; // #E2C78E 亮羊皮纸
+static constexpr uint16_t C_SHADOW      = 0xAC49; // #AD874E 陈旧麦黄纸影/边缘磨损色
+static constexpr uint16_t C_INK_DARK    = 0x3922; // #382416 深邃焦茶褐墨水（主轮廓、新鲜脚印）
+static constexpr uint16_t C_INK_MID     = 0x6A65; // #6E4E2E 棕褐墨水（手绘淡墨边、排线、水波）
+static constexpr uint16_t C_INK_LIGHT   = 0xAC4A; // #A88856 浅褐陈旧墨痕
+static constexpr uint16_t C_ACCENT      = 0x7964; // #7A2E22 古典暗红蜡封/导航路线
+static constexpr uint16_t C_GOLD        = 0xB467; // #B48C3C 暖金魔法强调
+static constexpr uint16_t C_WATER_BASE  = 0xBDB0; // #BCA682 融入羊皮纸的旧纸浅灰褐水系
+static constexpr uint16_t C_PARK_BASE   = 0xCDEC; // #CCB870 旧纸暖橄榄麦黄绿地
+static constexpr uint16_t C_ROAD_FILL   = 0xE630; // #E0C484 略亮于底纸的羊皮纸通道芯
+static constexpr uint16_t C_BLDG_FILL   = 0xCE0C; // #CEBA72 建筑平面图暖羊皮纸底
+static constexpr uint16_t C_HALO_DAY    = 0xEEB3; // #EAD59C 日间文字暖米黄描边
 
 // ---- 夜间「魔杖发光」专属配色 ----
-static constexpr uint16_t C_NIGHT_CENTER = 0xB56D; // 魔杖照明中心羊皮纸基准
-static constexpr uint16_t C_NIGHT_EDGE   = 0x1082; // 魔杖光圈外缘深邃暗褐
-static constexpr uint16_t C_NIGHT_HALO   = 0x20E2; // 夜间文字深褐描边
-static constexpr uint16_t C_NIGHT_TEXT   = 0xE675; // 夜间羊皮纸暖亮字
-static constexpr uint16_t C_NIGHT_ACCENT = 0xB246; // 夜间提亮暗红路线
-static constexpr uint16_t C_NIGHT_GLOW   = 0xE695; // 魔杖中心暖微光
+static constexpr uint16_t C_NIGHT_CENTER = 0xBD4B; // 魔杖照明中心暖羊皮纸基准
+static constexpr uint16_t C_NIGHT_EDGE   = 0x1061; // 魔杖光圈外缘深邃暗褐
+static constexpr uint16_t C_NIGHT_HALO   = 0x20C1; // 夜间文字深褐描边
+static constexpr uint16_t C_NIGHT_TEXT   = 0xE651; // 夜间羊皮纸暖亮字
+static constexpr uint16_t C_NIGHT_ACCENT = 0xA9E4; // 夜间提亮暗红路线
+static constexpr uint16_t C_NIGHT_GLOW   = 0xEE72; // 魔杖中心暖微光
 
-// ---- 1. 预生成 128x128 可无缝平铺羊皮纸纹理 (16KB) ----
+// ---- 1. 预生成 128x128 可无缝平铺羊皮纸纹理 (16KB) + 64x64 手绘笔触抖动表 (4KB) ----
 static int8_t *parchmentTex = nullptr;
 static int8_t parchmentFallback[128 * 128]; // PSRAM 不可用时兜底
+static int8_t warpLut[64 * 64];            // 平滑手绘坐标微扰 (-40..+40)
 static uint8_t wandLightLut[256];          // 夜间魔杖径向衰减系数 (0..255)
 static uint8_t dayVignetteLut[256];        // 日间边缘旧纸阴影系数 (0..255)
 static bool texReady = false;
@@ -52,40 +54,59 @@ static void init() {
   parchmentTex = (int8_t *)ps_malloc(128 * 128);
   if (!parchmentTex) parchmentTex = parchmentFallback;
 
-  // 生成 16x16 周期低频网格，双线性插值出自然纸张泛黄起伏
-  int8_t coarse[16][16];
+  // 双尺度周期平滑值噪声：8x8 大块茶渍泛黄 + 16x16 中尺度陈旧水斑（彻底去除高频机械条纹）
+  int8_t coarse1[8][8];
+  int8_t coarse2[16][16];
+  for (int gy = 0; gy < 8; gy++) {
+    for (int gx = 0; gx < 8; gx++) {
+      coarse1[gy][gx] = (int8_t)((int)(hash2d(gx + 11, gy + 29) & 31) - 16);
+    }
+  }
   for (int gy = 0; gy < 16; gy++) {
     for (int gx = 0; gx < 16; gx++) {
-      uint32_t h = hash2d(gx, gy);
-      coarse[gy][gx] = (int8_t)((int)(h & 31) - 16); // -16..+15
+      coarse2[gy][gx] = (int8_t)((int)(hash2d(gx + 73, gy + 101) & 15) - 8);
     }
   }
 
   for (int y = 0; y < 128; y++) {
-    int gy0 = (y >> 3) & 15, gy1 = (gy0 + 1) & 15;
-    int ty = y & 7;
+    int g1y0 = (y >> 4) & 7, g1y1 = (g1y0 + 1) & 7, t1y = y & 15;
+    int g2y0 = (y >> 3) & 15, g2y1 = (g2y0 + 1) & 15, t2y = y & 7;
     for (int x = 0; x < 128; x++) {
-      int gx0 = (x >> 3) & 15, gx1 = (gx0 + 1) & 15;
-      int tx = x & 7;
-      int v00 = coarse[gy0][gx0], v10 = coarse[gy0][gx1];
-      int v01 = coarse[gy1][gx0], v11 = coarse[gy1][gx1];
-      int top = v00 * (8 - tx) + v10 * tx;
-      int bot = v01 * (8 - tx) + v11 * tx;
-      int lowFreq = ((top * (8 - ty) + bot * ty) >> 6); // -16..+15
+      int g1x0 = (x >> 4) & 7, g1x1 = (g1x0 + 1) & 7, t1x = x & 15;
+      int top1 = coarse1[g1y0][g1x0] * (16 - t1x) + coarse1[g1y0][g1x1] * t1x;
+      int bot1 = coarse1[g1y1][g1x0] * (16 - t1x) + coarse1[g1y1][g1x1] * t1x;
+      int n1 = (top1 * (16 - t1y) + bot1 * t1y) >> 8;
 
-      // 极轻微亚麻纤维纹（横纵交叉微调 ±2）
-      uint32_t h1 = hash2d(x >> 1, y);
-      uint32_t h2 = hash2d(x, y >> 1);
-      int fiber = ((int)(h1 & 3) - 1) + ((int)(h2 & 3) - 1);
+      int g2x0 = (x >> 3) & 15, g2x1 = (g2x0 + 1) & 15, t2x = x & 7;
+      int top2 = coarse2[g2y0][g2x0] * (8 - t2x) + coarse2[g2y0][g2x1] * t2x;
+      int bot2 = coarse2[g2y1][g2x0] * (8 - t2x) + coarse2[g2y1][g2x1] * t2x;
+      int n2 = (top2 * (8 - t2y) + bot2 * t2y) >> 6;
 
-      // 极稀疏陈旧墨点/纸斑（约 1% 像素）
-      uint32_t hSpot = hash2d(x + 97, y + 53);
-      int spot = ((hSpot & 127) == 0) ? -9 : (((hSpot & 255) == 1) ? 6 : 0);
+      // 极稀疏柔和纸斑（无条纹）
+      uint32_t hSpot = hash2d((x >> 1) + 97, (y >> 1) + 53);
+      int spot = ((hSpot & 255) == 0) ? -6 : (((hSpot & 255) == 1) ? 4 : 0);
 
-      int val = lowFreq + (fiber >> 1) + spot;
+      int val = n1 + n2 + spot;
       if (val < -22) val = -22;
       if (val > 22) val = 22;
       parchmentTex[(y << 7) | x] = (int8_t)val;
+    }
+  }
+
+  // 生成 64x64 平滑手绘坐标微扰表（8x8 周期网格双线性插值，值域 -40..+40）
+  int8_t wGrid[8][8];
+  for (int gy = 0; gy < 8; gy++) {
+    for (int gx = 0; gx < 8; gx++) {
+      wGrid[gy][gx] = (int8_t)((int)(hash2d(gx + 211, gy + 307) % 81) - 40);
+    }
+  }
+  for (int y = 0; y < 64; y++) {
+    int gy0 = (y >> 3) & 7, gy1 = (gy0 + 1) & 7, ty = y & 7;
+    for (int x = 0; x < 64; x++) {
+      int gx0 = (x >> 3) & 7, gx1 = (gx0 + 1) & 7, tx = x & 7;
+      int top = wGrid[gy0][gx0] * (8 - tx) + wGrid[gy0][gx1] * tx;
+      int bot = wGrid[gy1][gx0] * (8 - tx) + wGrid[gy1][gx1] * tx;
+      warpLut[(y << 6) | x] = (int8_t)((top * (8 - ty) + bot * ty) >> 6);
     }
   }
 
@@ -118,24 +139,28 @@ static void init() {
   texReady = true;
 }
 
-// 快速 RGB565 亮度微调（delta 约 -22..+22）
+// 快速 RGB565 亮度微调（delta 约 -22..+22，保持暖麦黄色相不向粉红偏移）
 static inline uint16_t applyDelta565(uint16_t c, int8_t delta) {
   int r = (c >> 11) & 31;
   int g = (c >> 5) & 63;
   int b = c & 31;
-  int d5 = delta >> 2; // -5..+5
-  int d6 = delta >> 1; // -11..+11
+  int d5 = delta >> 2;
+  int d6 = delta >> 1;
+  int db = (delta * 3) >> 4;
   r = r + d5; if (r < 0) r = 0; else if (r > 31) r = 31;
   g = g + d6; if (g < 0) g = 0; else if (g > 63) g = 63;
-  b = b + d5; if (b < 0) b = 0; else if (b > 31) b = 31;
+  b = b + db; if (b < 0) b = 0; else if (b > 31) b = 31;
   return (uint16_t)((r << 11) | (g << 5) | b);
 }
 
-// 快速 RGB565 混合 (t: 0..255, 0=a, 255=b)
+// 快速 RGB565 安全混合 (t: 0..255, 0=a, 255=b) —— 绝无无符号减法下溢串色！
 static inline uint16_t mix565(uint16_t a, uint16_t b, uint32_t t) {
+  if (t == 0) return a;
+  if (t >= 255) return b;
+  uint32_t t5 = (t + 4) >> 3;
   uint32_t sa = ((uint32_t)a | ((uint32_t)a << 16)) & 0x07E0F81Fu;
   uint32_t sb = ((uint32_t)b | ((uint32_t)b << 16)) & 0x07E0F81Fu;
-  uint32_t m  = (sa + (((sb - sa) * t) >> 8)) & 0x07E0F81Fu;
+  uint32_t m  = ((sa * (32u - t5) + sb * t5) >> 5) & 0x07E0F81Fu;
   return (uint16_t)(m | (m >> 16));
 }
 
@@ -418,7 +443,7 @@ static void drawFootprints(uint16_t *fb, int W, int H, float cx, float cy,
     if (sx < -24 || sx > W + 24 || sy < -24 || sy > H + 24) continue;
 
     float relAngle = wrapRad(fp.hdgRad - viewHdgRad);
-    stampFootprintFb(fb, W, H, sx, sy, relAngle, fp.isLeft != 0, col, alpha, 1.08f, night, lightCx, lightCy);
+    stampFootprintFb(fb, W, H, sx, sy, relAngle, fp.isLeft != 0, col, alpha, 1.38f, night, lightCx, lightCy);
   }
 }
 
@@ -427,13 +452,13 @@ static void drawCurrentWalker(uint16_t *fb, int W, int H, float cx, float cy, bo
   if (!fb) return;
   int lightCx = (int)lroundf(cx), lightCy = (int)lroundf(cy);
   uint16_t footCol = night ? C_NIGHT_TEXT : C_INK_DARK;
-  stampFootprintFb(fb, W, H, cx - 5.2f, cy - 2.0f, -0.08f, true,  footCol, 240, 1.15f, night, lightCx, lightCy);
-  stampFootprintFb(fb, W, H, cx + 5.2f, cy + 2.5f,  0.08f, false, footCol, 240, 1.15f, night, lightCx, lightCy);
+  stampFootprintFb(fb, W, H, cx - 6.8f, cy - 2.5f, -0.08f, true,  footCol, 245, 1.42f, night, lightCx, lightCy);
+  stampFootprintFb(fb, W, H, cx + 6.8f, cy + 3.0f,  0.08f, false, footCol, 245, 1.42f, night, lightCx, lightCy);
 
   // 克制的暗红古典定位菱标（指示正前方）
   uint16_t pinCol = night ? C_NIGHT_ACCENT : C_ACCENT;
   uint16_t rimCol = night ? C_NIGHT_GLOW : C_HALO_DAY;
-  int px = (int)lroundf(cx), py = (int)lroundf(cy - 13.0f);
+  int px = (int)lroundf(cx), py = (int)lroundf(cy - 17.0f);
   for (int dy = -4; dy <= 4; dy++) {
     int hw = 4 - abs(dy);
     int y = py + dy;

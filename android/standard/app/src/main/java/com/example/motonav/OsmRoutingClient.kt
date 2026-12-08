@@ -86,8 +86,8 @@ object OsmRoutingClient {
         val wStart = MapGeo.gcjToWgs(startLat, startLng)
         val wEnd = MapGeo.gcjToWgs(endLat, endLng)
         val profile = when (travelMode) {
-            1 -> "cycling"
-            3 -> "foot"
+            LocalRouting.BICYCLE -> "cycling"
+            LocalRouting.WALK -> "foot"
             else -> "driving"
         }
         val url = "https://router.project-osrm.org/route/v1/$profile/" +
