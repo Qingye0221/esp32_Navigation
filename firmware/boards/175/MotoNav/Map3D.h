@@ -211,6 +211,7 @@ void raster3DRows(int y0, int y1, int step) {
   const int32_t fLimU = rasW - 2, fLimV = rasH - 2;
   const uint8_t *fBuf = rasterBuf;
   const uint16_t *vBuf = rasterVice;
+  const bool allowSmooth = !rasHasPal && !RM.pix2;
 
   // 多主题对齐的天空与雾效配色
   uint16_t skyTop, skyBot;
@@ -272,7 +273,10 @@ void raster3DRows(int y0, int y1, int step) {
     int32_t DU = (int32_t)(du * 65536.0f);
     int32_t DV = (int32_t)(dv * 65536.0f);
 
-    bool useBilinear = (dyh > 56.0f);
+    float pxPerSrc = rasMpp / fmaxf(mppRow, 1e-4f);
+    bool useBilinear = (dyh > 36.0f) || (pxPerSrc >= 0.75f);
+    bool useSmoothRow = allowSmooth && useBilinear && (pxPerSrc >= 0.85f);
+    int32_t edgeGain = useSmoothRow ? (int32_t)(fminf(pxPerSrc, 16.0f) * (256.0f / 1.15f)) : 0;
     int fogAlpha = 0;
     if (fogSpan > 1.0f && dyh < fogSpan) {
       fogAlpha = (int)((fogSpan - dyh) * (230.0f / fogSpan));
@@ -302,12 +306,15 @@ void raster3DRows(int y0, int y1, int step) {
           col = pal[i00];
         } else {
           uint32_t ax = (U >> 11) & 31, ay = (V >> 11) & 31;
-          uint32_t c00 = rasRgbSpread(pal[i00]), c10 = rasRgbSpread(pal[i10]);
-          uint32_t c01 = rasRgbSpread(pal[i01]), c11 = rasRgbSpread(pal[i11]);
-          uint32_t top = ((c00 * (32 - ax) + c10 * ax) >> 5) & 0x07E0F81Fu;
-          uint32_t bot = ((c01 * (32 - ax) + c11 * ax) >> 5) & 0x07E0F81Fu;
-          uint32_t mm  = ((top * (32 - ay) + bot * ay) >> 5) & 0x07E0F81Fu;
-          col = (uint16_t)(mm | (mm >> 16));
+          if (!useSmoothRow || ui < 1 || vi < 1 ||
+              !trySmoothEdgeFast(fBuf, fBW, ui, vi, i00, i10, i01, i11, ax, ay, pal, edgeGain, col)) {
+            uint32_t c00 = rasRgbSpread(pal[i00]), c10 = rasRgbSpread(pal[i10]);
+            uint32_t c01 = rasRgbSpread(pal[i01]), c11 = rasRgbSpread(pal[i11]);
+            uint32_t top = ((c00 * (32 - ax) + c10 * ax) >> 5) & 0x07E0F81Fu;
+            uint32_t bot = ((c01 * (32 - ax) + c11 * ax) >> 5) & 0x07E0F81Fu;
+            uint32_t mm  = ((top * (32 - ay) + bot * ay) >> 5) & 0x07E0F81Fu;
+            col = (uint16_t)(mm | (mm >> 16));
+          }
         }
       } else {
         if ((uint32_t)ui < (uint32_t)rasW && (uint32_t)vi < (uint32_t)rasH) {
@@ -366,19 +373,81 @@ static inline void fillConvexPoly3D(uint16_t *fb, const float *xs, const float *
         if (x > xr) xr = x;
       }
     }
-    int x0 = max(cxa, (int)ceilf(xl - 0.5f));
-    int x1 = min(cxb, (int)floorf(xr - 0.5f));
-    if (x0 <= x1) {
+    if (xl < xr) {
       uint16_t *row = fb + y * LCD_WIDTH;
-      for (int x = x0; x <= x1; x++) row[x] = color;
+      int pL = (int)floorf(xl);
+      int pR = (int)floorf(xr);
+      if (pL == pR) {
+        if (pL >= cxa && pL <= cxb) {
+          int alpha = (int)((xr - xl) * 256.0f + 0.5f);
+          if (alpha > 0) row[pL] = (alpha >= 256) ? color : blendF(row[pL], color, (uint32_t)alpha);
+        }
+      } else {
+        if (pL >= cxa && pL <= cxb) {
+          int alphaL = (int)(((float)(pL + 1) - xl) * 256.0f + 0.5f);
+          if (alphaL > 0) row[pL] = (alphaL >= 256) ? color : blendF(row[pL], color, (uint32_t)alphaL);
+        }
+        int solidL = max(cxa, pL + 1);
+        int solidR = min(cxb, pR - 1);
+        for (int x = solidL; x <= solidR; x++) row[x] = color;
+        if (pR >= cxa && pR <= cxb) {
+          int alphaR = (int)((xr - (float)pR) * 256.0f + 0.5f);
+          if (alphaR > 0) row[pR] = (alphaR >= 256) ? color : blendF(row[pR], color, (uint32_t)alphaR);
+        }
+      }
     }
   }
 }
 
-static inline void drawLine3DClip(int x0, int y0, int x1, int y1, uint16_t color) {
-  if ((x0 < 0 && x1 < 0) || (x0 >= LCD_WIDTH && x1 >= LCD_WIDTH)) return;
-  if ((y0 < 0 && y1 < 0) || (y0 >= LCD_HEIGHT && y1 >= LCD_HEIGHT)) return;
-  gfx->drawLine(x0, y0, x1, y1, color);
+static inline void plotAACirclePixel(uint16_t *fb, int x, int y, float r2, uint16_t color, int alpha) {
+  if (alpha <= 0 || x < 0 || x >= LCD_WIDTH || y < 0 || y >= LCD_HEIGHT) return;
+  float dx = x + 0.5f - CX, dy = y + 0.5f - CX;
+  if (dx * dx + dy * dy > r2) return;
+  uint16_t &dst = fb[y * LCD_WIDTH + x];
+  dst = (alpha >= 256) ? color : blendF(dst, color, (uint32_t)alpha);
+}
+
+__attribute__((optimize("O3")))
+static inline void drawLine3DClip(uint16_t *fb, float x0, float y0, float x1, float y1, uint16_t color) {
+  if (!fb) return;
+  if ((x0 < -1.0f && x1 < -1.0f) || (x0 >= LCD_WIDTH + 1.0f && x1 >= LCD_WIDTH + 1.0f)) return;
+  if ((y0 < -1.0f && y1 < -1.0f) || (y0 >= LCD_HEIGHT + 1.0f && y1 >= LCD_HEIGHT + 1.0f)) return;
+
+  const float r2 = (CX - 2.0f) * (CX - 2.0f);
+  bool steep = fabsf(y1 - y0) > fabsf(x1 - x0);
+  if (steep) {
+    float t = x0; x0 = y0; y0 = t;
+    t = x1; x1 = y1; y1 = t;
+  }
+  if (x0 > x1) {
+    float t = x0; x0 = x1; x1 = t;
+    t = y0; y0 = y1; y1 = t;
+  }
+
+  float dx = x1 - x0;
+  float dy = y1 - y0;
+  float gradient = (dx < 1e-4f) ? 0.0f : (dy / dx);
+
+  int maxMajor = (steep ? LCD_HEIGHT : LCD_WIDTH) - 1;
+  int xStart = max(0, (int)floorf(x0 + 0.5f));
+  int xEnd   = min(maxMajor, (int)floorf(x1 + 0.5f));
+  if (xStart > xEnd) return;
+
+  float intery = y0 + gradient * ((float)xStart - x0);
+  for (int x = xStart; x <= xEnd; x++) {
+    int yBase = (int)floorf(intery);
+    float f = intery - (float)yBase;
+    int a0 = (int)((1.0f - f) * 256.0f + 0.5f);
+    int a1 = 256 - a0;
+    if (steep) {
+      plotAACirclePixel(fb, yBase,     x, r2, color, a0);
+      plotAACirclePixel(fb, yBase + 1, x, r2, color, a1);
+    } else {
+      plotAACirclePixel(fb, x, yBase,     r2, color, a0);
+      plotAACirclePixel(fb, x, yBase + 1, r2, color, a1);
+    }
+    intery += gradient;
+  }
 }
 
 // ================= 路线两侧 3D 立体建筑绘制（画家算法 + 背面剔除 + 近平面裁剪） =================
@@ -575,7 +644,7 @@ void drawBuildings3D() {
       fillConvexPoly3D(fb, rx2d, ry2d, rn, roofCol);
       for (int p = 0; p < rn; p++) {
         int pn = (p + 1 == rn) ? 0 : p + 1;
-        drawLine3DClip((int)rx2d[p], (int)ry2d[p], (int)rx2d[pn], (int)ry2d[pn], edgeCol);
+        drawLine3DClip(fb, rx2d[p], ry2d[p], rx2d[pn], ry2d[pn], edgeCol);
       }
     }
   }
