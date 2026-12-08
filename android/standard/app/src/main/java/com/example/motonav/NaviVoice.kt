@@ -148,7 +148,7 @@ object NaviVoice {
         val t = tts ?: return
         try {
             t.setAudioAttributes(AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
         } catch (_: Exception) {}
         val v = if (voiceName.isNotEmpty()) try { t.voices?.firstOrNull { it.name == voiceName } } catch (_: Exception) { null } else null
@@ -264,7 +264,10 @@ object NaviVoice {
             hold((estimateMs(text) / rate).toLong() * 2 + 3000, "系统语音")   // 保险：万一引擎不回调“说完了”，最多压这么久
         }
         try {
-            val r = tts?.speak(text, TextToSpeech.QUEUE_ADD, Bundle(), "motonav-${SystemClock.elapsedRealtime()}")
+            val params = Bundle().apply {
+                putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
+            }
+            val r = tts?.speak(text, TextToSpeech.QUEUE_ADD, params, "motonav-${SystemClock.elapsedRealtime()}")
             if (r != TextToSpeech.SUCCESS) utterEnd()
         } catch (_: Exception) { utterEnd() }
     }
@@ -329,7 +332,7 @@ object NaviVoice {
             if (Build.VERSION.SDK_INT >= 26) {
                 val req = AudioFocusRequest.Builder(gain)
                     .setAudioAttributes(AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
                     .setOnAudioFocusChangeListener(focusListener, main)
                     .build()

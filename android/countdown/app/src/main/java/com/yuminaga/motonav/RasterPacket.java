@@ -73,7 +73,7 @@ public final class RasterPacket {
             u16(b, 10) != 1200 || u16(b, 12) != 1200) return false;
         int flags = u16(b, 14);
         int mm = decodeMm(flags);
-        if (mm != 2000 && mm != 3500 && mm != 4000 && mm != 5000 && mm != 6000) return false;
+        if (mm != 2000 && mm != 3500 && mm != 4000 && mm != 5000 && mm != 6000 && mm != 8000 && mm != 9000) return false;
         if ((flags & FLAG_BUILDINGS) != 0 && (flags & FLAG_PALETTE) != 0) return false;
         if ((flags & FLAG_PALETTE) != 0 && !hasPalette(b)) return false;
         int pos = hasPalette(b) ? 48 : 16, pixels = 0;

@@ -32,7 +32,7 @@ import kotlin.math.sqrt
 object MapFeeder {
     private const val PREFS = "motonav"
     private const val HALF = 1200.0            // 标准精细地图块半边长（米，覆盖 2.4km x 2.4km，2米/像素）
-    private const val MACRO_HALF = 3600.0      // 宏观大视野地图块半边长（米，覆盖 7.2km x 7.2km，6米/像素，适配 0.1x~0.2x）
+    private const val MACRO_HALF = 5400.0      // 宏观大视野地图块半边长（米，覆盖 10.8km x 10.8km，9米/像素，适配 0.1x~0.35x）
     private const val REFRESH = 650.0          // 离地图块中心超过这个距离就准备下一块
     private const val AHEAD = 450.0            // 新地图块中心往前方偏移，前面的路多下载一些
     const val MAX_BYTES = 190_000              // 圆屏地图缓冲 200KB，留余量
@@ -41,7 +41,7 @@ object MapFeeder {
 
     fun desiredHalf(z: Double, sat: Boolean): Double {
         if (sat) return SAT_HALF
-        return if (z < 0.25) MACRO_HALF else HALF
+        return if (z < 0.35) MACRO_HALF else HALF
     }
 
     const val TYPE_CHUNK = 1
@@ -124,7 +124,7 @@ object MapFeeder {
 
     fun setUserZoom(z: Double) {
         val oldHalf = desiredHalf(userZoom, satMode())
-        userZoom = z.coerceIn(0.20, 1.00)
+        userZoom = z.coerceIn(0.10, 1.40)
         val newHalf = desiredHalf(userZoom, satMode())
         if (!enabled || routeOnly() || satMode()) return
 
@@ -144,7 +144,7 @@ object MapFeeder {
                 val f = frame ?: return@post
                 val targetHalf = desiredHalf(userZoom, satMode())
                 pendingZoomFetch = false
-                status = if (targetHalf > HALF) "切换到 7.2km 宏观大视野底图…" else "切换到标准精细底图…"
+                status = if (targetHalf > HALF) "切换到 10.8km 宏观大视野底图…" else "切换到标准精细底图…"
                 fetchChunk(f, poseX, poseY)
             }
         }

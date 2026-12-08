@@ -60,6 +60,9 @@ public final class RouteMapPlan {
             if (kmh >= 60 || userZoom < 0.6) lookAhead = 1050.0;
             else if (kmh >= 30 || userZoom < 0.8) lookAhead = 920.0;
         }
+        double rearRadius = 210.0 / Math.max(0.35, userZoom);
+        double maxSafeAhead = Math.max(300.0, HALF - rearRadius - 150.0);
+        lookAhead = Math.min(lookAhead, maxSafeAhead);
         return Math.max(0, Math.min(nodes.size()-1, (int)Math.floor((progress+(initial ? STEP/2 : lookAhead))/STEP)));
     }
 }

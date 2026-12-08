@@ -193,7 +193,7 @@ bool hidMediaReady();
 bool wxDirty = false;                 // v5.3 天气页要重画
 
 // ===== 地图右侧边缘滑动缩放控制 =====
-float userMapScale = 1.0f;           // 缩放比例 (默认 1.0x，范围 0.2x ~ 1.0x)
+float userMapScale = 1.0f;           // 缩放比例 (默认 1.0x，范围 0.1x ~ 1.4x)
 bool mapZoomActive = false;          // 是否正在右侧边缘滑动缩放地图
 uint32_t mapZoomHintUntil = 0;       // 缩放提示卡片显示截止时间
 uint32_t mapZoomBtnUntil = 0;        // 缩放加减按钮显示截止时间（操作后或刚进入导航时显示10s）

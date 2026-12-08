@@ -64,6 +64,7 @@ void setCrossActive(bool on) {
 void map3dInit();
 void parseBld3D(const uint8_t *p, uint32_t len);
 void raster3DRows(int y0, int y1, int);
+void drawVectorMap3D(float cx, float cy, float sc, float cs, float sn);
 Bulk bulks[8];              // 下标 1 = 地图块，2 = 路线，3 = 图片地图（v2.5），4 = 原路线（v4.4），7 = 3D建筑
 
 // ---- v4.4 原路线（导入的高德分享路线）：导航时画成一条淡色细线，走错路时能看到原来该走哪 ----
@@ -1543,8 +1544,35 @@ void handleBulk(const uint8_t *d, int n) {
   if (b.got >= b.parts) {
     b.done = true;
     if (type == 1) {
-      uint8_t *t = mapShow; mapShow = b.buf; b.buf = t;   // 交换：新图显示，旧缓冲留着收下一块
-      parseMap(mapShow, total);
+      if (total >= 10 && b.buf[0] == 'Z' && b.buf[1] == 'C' && b.buf[2] == 'H' && b.buf[3] == 'K') {
+        uint32_t rawLen = rd32(b.buf + 4);
+        if (rawLen < 12 || rawLen > MAP_MAX || !rasterUnpackBuf) {
+          b.done = false; b.got = 0; memset(b.mask, 0, sizeof(b.mask));
+          pushPendingAck("N," + String(type) + "," + String(id));
+          return;
+        }
+        if (!viceInflater) viceInflater = (tinfl_decompressor *)malloc(sizeof(tinfl_decompressor));
+        if (!viceInflater) {
+          b.done = false; b.got = 0; memset(b.mask, 0, sizeof(b.mask));
+          pushPendingAck("N," + String(type) + "," + String(id));
+          return;
+        }
+        tinfl_init(viceInflater);
+        size_t inBytes = total - 8, outBytes = rawLen;
+        tinfl_status status = tinfl_decompress(viceInflater, b.buf + 8, &inBytes,
+            rasterUnpackBuf, rasterUnpackBuf, &outBytes,
+            TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+        if (status != TINFL_STATUS_DONE || inBytes != total - 8 || outBytes != rawLen) {
+          b.done = false; b.got = 0; memset(b.mask, 0, sizeof(b.mask));
+          pushPendingAck("N," + String(type) + "," + String(id));
+          return;
+        }
+        memcpy(mapShow, rasterUnpackBuf, rawLen);
+        parseMap(mapShow, rawLen);
+      } else {
+        uint8_t *t = mapShow; mapShow = b.buf; b.buf = t;   // 交换：新图显示，旧缓冲留着收下一块
+        parseMap(mapShow, total);
+      }
     } else if (type == 2) {
       parseRoute(b.buf, total);
     } else if (type == 4) {
@@ -1681,9 +1709,9 @@ void sendPendingAck() {
   }
   static unsigned long lastZoomSyncAt = 0;
   if (mapModeActive() && pendingEvt.length() == 0 && (millis() - lastZoomSyncAt > 3500)) {
-    bool macroWanted = (userMapScale < 0.25f);
     bool macroHave = (rasMpp > 4.0f && rasterValid);
-    if (rasterValid && (macroWanted != macroHave)) {
+    bool needSync = rasterValid && ((userMapScale < 0.28f && !macroHave) || (userMapScale >= 0.55f && macroHave));
+    if (needSync) {
       lastZoomSyncAt = millis();
       pendingEvt = "T,ZOOM," + String((int)lroundf(userMapScale * 100.0f));
     }
@@ -1931,8 +1959,8 @@ void drawMapZoomSlider(uint32_t now) {
   }
 
   // 4. 当前缩放倍率滑块指示点 (Knob，用户要求保留常驻显示)
-  // userMapScale (0.20f ~ 1.00f) 线性映射到 114° (缩小) ~ 66° (放大)
-  float p = constrain((userMapScale - 0.20f) / (1.00f - 0.20f), 0.0f, 1.0f);
+  // userMapScale (0.10f ~ 1.40f) 线性映射到 114° (缩小) ~ 66° (放大)
+  float p = constrain((userMapScale - 0.10f) / (1.40f - 0.10f), 0.0f, 1.0f);
   float knobDeg = 114.0f - p * 48.0f; // 66° ~ 114°
   float knobRad = knobDeg * (float)M_PI / 180.0f;
   int kx = (int)lroundf(CX + R_slider * sinf(knobRad));
@@ -3350,7 +3378,7 @@ void drawMapFrame() {
   }
 
   // 目标缩放比例与平滑过渡：
-  float targetS = constrain(userMapScale, 0.20f, 1.00f);
+  float targetS = constrain(userMapScale, 0.10f, 1.40f);
   if (mapZoomActive) {
     // 双击按住滑动缩放时：45ms 极速响应紧贴手指，同时吸收离散触摸报点抖动
     viewScale += (targetS - viewScale) * (1.0f - expf(-vdt / 0.045f));
@@ -3368,15 +3396,31 @@ void drawMapFrame() {
 
   float wk = sc / 0.6f;
   profT = micros();
-  if (useRaster) drawRasterMap(cx, cy, sc, cs, sn);     // v2.5 天地图图片地图
-  else gfx->fillScreen(C_BLOCK);
+  if (useRaster) {
+    drawRasterMap(cx, cy, sc, cs, sn);     // v2.5 天地图图片地图
+  } else if (is3d && vecOK) {
+    drawVectorMap3D(cx, cy, sc, cs, sn);   // 第二阶段：3D 纯矢量底图渲染
+  } else {
+    gfx->fillScreen(C_BLOCK);
+  }
   profMark(0);
   // 地图块里的要素（文件里已按：水面、绿地、细路 → 粗路 排好序）
   float lx = cx - mapOx, ly = cy - mapOy;
   const float roadW[6] = {0, 15, 12, 10, 7, 5};
-  for (int i = 0; i < ((dragon || useRaster) ? 0 : mapFeatN); i++) {
+  const bool dropRamp = (sc < 0.25f) || mapZoomActive;
+  const bool dropMinor = (sc < 0.15f) || mapZoomActive;
+  for (int i = 0; i < ((dragon || useRaster || is3d) ? 0 : mapFeatN); i++) {
     const int16_t *bx = featBox + 4 * i;
     if (bx[2] < lx - viewR || bx[0] > lx + viewR || bx[3] < ly - viewR || bx[1] > ly + viewR) continue;
+    uint8_t cls = featCls[i];
+    if (cls & 0x80) {
+      int bw = bx[2] - bx[0], bh = bx[3] - bx[1];
+      if ((dropMinor && bw < 40 && bh < 40) || (dropRamp && bw < 18 && bh < 18)) continue;
+    } else {
+      int c = cls & 0x7F;
+      if (dropMinor && c >= 4) continue;
+      if (dropRamp && c >= 5) continue;
+    }
     int np = featNp[i];
     if (np > POLY_PTS) np = POLY_PTS;
     const uint8_t *pp = mapShow + featOff[i];
@@ -3385,7 +3429,6 @@ void drawMapFrame() {
       tmpX[k] = CX + sc * (dx * cs - dy * sn);
       tmpY[k] = effectiveMapPy - sc * (dx * sn + dy * cs);
     }
-    uint8_t cls = featCls[i];
     if (cls & 0x80) {
       mapFillPoly(tmpX, tmpY, np, (cls & 0x7F) == 11 ? C_WATER : C_PARK);
     } else {

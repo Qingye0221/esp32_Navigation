@@ -820,3 +820,226 @@ void drawDestBlip3D() {
   obsAdd(px - 12, py - 12, px + 12, py + 12);
   if (!outside) aaDisc(px, py, 3, C_BLACK);
 }
+
+// ================= 3D 纯矢量底图渲染（天空渐变 + 地平线雾效 + 矢量面/道路） =================
+__attribute__((optimize("O3")))
+void drawSkyAndGround3DRows(int y0, int y1, int step) {
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb) return;
+  if (step < 1) step = 1;
+
+  const float R = CX - 2.0f;
+  const float horY = cam3d.horizonY;
+  const int horYi = (int)horY;
+
+  uint16_t skyTop, skyBot;
+  const int st = styleIdx();
+  if (st == 0) {
+    skyTop = nightOn ? 0x0842 : 0x9E5E;
+    skyBot = nightOn ? 0x18E5 : 0xEF7F;
+  } else if (st == 1) {
+    skyTop = nightOn ? 0x1805 : 0xD41B;
+    skyBot = nightOn ? 0x386B : 0xF5B9;
+  } else if (st == 5) {
+    skyTop = nightOn ? 0x0841 : 0xDEFB;
+    skyBot = nightOn ? 0x18C3 : 0xF7DF;
+  } else {
+    skyTop = nightOn ? 0x0841 : blendF(TH.block, C_WHITE, 120);
+    skyBot = nightOn ? blendF(TH.block, C_BLACK, 120) : TH.block;
+  }
+  const uint16_t fogCol = skyBot;
+  const uint16_t groundCol = C_BLOCK;
+  const float fogSpan = 42.0f * cam3d.tiltT;
+
+  for (int y = y0; y < y1; y += step) {
+    if (y < 0 || y >= LCD_HEIGHT) continue;
+    float dyc = y + 0.5f - CX;
+    if (fabsf(dyc) >= R) continue;
+    float half = sqrtf(R * R - dyc * dyc);
+    int xa = max(0, (int)(CX - half)), xb = min(LCD_WIDTH - 1, (int)(CX + half));
+    uint16_t *row = fb + y * LCD_WIDTH;
+
+    if (horYi >= 0 && y <= horYi) {
+      int alpha = (horYi > 0) ? (y * 255 / horYi) : 255;
+      if (alpha < 0) alpha = 0; else if (alpha > 255) alpha = 255;
+      uint16_t skyC = blendF(skyTop, skyBot, (uint8_t)alpha);
+      for (int x = xa; x <= xb; x++) row[x] = skyC;
+      continue;
+    }
+
+    float dyh = (y + 0.5f) - horY;
+    uint16_t col = groundCol;
+    if (fogSpan > 1.0f && dyh < fogSpan) {
+      int fogAlpha = (int)((fogSpan - dyh) * (230.0f / fogSpan));
+      if (fogAlpha > 230) fogAlpha = 230;
+      if (fogAlpha > 0) col = blendF(groundCol, fogCol, (uint8_t)fogAlpha);
+    }
+    for (int x = xa; x <= xb; x++) row[x] = col;
+  }
+}
+
+__attribute__((optimize("O3")))
+static inline void fillPoly3D(uint16_t *fb, const float *xs, const float *ys, int n, uint16_t color) {
+  if (!fb || n < 3) return;
+  float ymin = 1e9f, ymax = -1e9f, xmin = 1e9f, xmax = -1e9f;
+  for (int i = 0; i < n; i++) {
+    if (ys[i] < ymin) ymin = ys[i];
+    if (ys[i] > ymax) ymax = ys[i];
+    if (xs[i] < xmin) xmin = xs[i];
+    if (xs[i] > xmax) xmax = xs[i];
+  }
+  if (ymax < 0 || ymin >= LCD_HEIGHT || xmax < 0 || xmin >= LCD_WIDTH) return;
+  int y0 = max(0, (int)ceilf(ymin - 0.5f));
+  int y1 = min(LCD_HEIGHT - 1, (int)floorf(ymax - 0.5f));
+  if (y0 > y1) return;
+
+  const float R = CX - 2.0f;
+  const float R2 = R * R;
+  float xsHit[96];
+
+  for (int y = y0; y <= y1; y++) {
+    float dyc = (y + 0.5f) - CX;
+    float rem = R2 - dyc * dyc;
+    if (rem <= 0.0f) continue;
+    float half = sqrtf(rem);
+    int cxa = max(0, (int)ceilf(CX - half));
+    int cxb = min(LCD_WIDTH - 1, (int)floorf(CX + half));
+
+    float sy = y + 0.5f;
+    int k = 0;
+    for (int i = 0, j = n - 1; i < n; j = i++) {
+      float ya = ys[j], yb = ys[i];
+      if ((ya <= sy && yb > sy) || (yb <= sy && ya > sy)) {
+        if (k < 96) xsHit[k++] = xs[j] + (sy - ya) * (xs[i] - xs[j]) / (yb - ya);
+      }
+    }
+    for (int a = 1; a < k; a++) {
+      float v = xsHit[a];
+      int b = a - 1;
+      while (b >= 0 && xsHit[b] > v) { xsHit[b + 1] = xsHit[b]; b--; }
+      xsHit[b + 1] = v;
+    }
+
+    uint16_t *row = fb + y * LCD_WIDTH;
+    for (int a = 0; a + 1 < k; a += 2) {
+      float xl = xsHit[a], xr = xsHit[a + 1];
+      if (xr <= xl) continue;
+      int pL = (int)floorf(xl);
+      int pR = (int)floorf(xr);
+      if (pL == pR) {
+        if (pL >= cxa && pL <= cxb) {
+          int alpha = (int)((xr - xl) * 256.0f + 0.5f);
+          if (alpha > 0) row[pL] = (alpha >= 256) ? color : blendF(row[pL], color, (uint32_t)alpha);
+        }
+      } else {
+        if (pL >= cxa && pL <= cxb) {
+          int alphaL = (int)(((float)(pL + 1) - xl) * 256.0f + 0.5f);
+          if (alphaL > 0) row[pL] = (alphaL >= 256) ? color : blendF(row[pL], color, (uint32_t)alphaL);
+        }
+        int solidL = max(cxa, pL + 1);
+        int solidR = min(cxb, pR - 1);
+        for (int x = solidL; x <= solidR; x++) row[x] = color;
+        if (pR >= cxa && pR <= cxb) {
+          int alphaR = (int)((xr - (float)pR) * 256.0f + 0.5f);
+          if (alphaR > 0) row[pR] = (alphaR >= 256) ? color : blendF(row[pR], color, (uint32_t)alphaR);
+        }
+      }
+    }
+  }
+}
+
+__attribute__((optimize("O3")))
+void drawVectorMap3D(float cx, float cy, float sc, float cs, float sn) {
+  parallelRows(drawSkyAndGround3DRows, (int)(CX - 233), (int)(CX + 233));
+  if (!mapValid || mapFrame != posFrame || mapFeatN <= 0 || !mapShow) return;
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb) return;
+
+  const float maxViewD = 680.0f / sc;
+  const float maxLatR  = 460.0f / sc;
+  const float wk = sc / 0.6f;
+  const float roadW[6] = {0, 15, 12, 10, 7, 5};
+  const bool dropRamp = (sc < 0.25f) || mapZoomActive;
+  const bool dropMinor = (sc < 0.15f) || mapZoomActive;
+
+  const float camBack = cam3d.camBack;
+  const float camH = cam3d.camHeight;
+  const float sinP = cam3d.sinP;
+  const float cosP = cam3d.cosP;
+  const float camF = cam3d.camF;
+  const float py3d = cam3d.py3d;
+  const float nearZ = cam3d.nearZ;
+
+  float ixc[96], iyc[96], izc[96];
+  float oxc[128], oyc[128], ozc[128];
+  float px[128], py[128];
+
+  for (int i = 0; i < mapFeatN; i++) {
+    const int16_t *bx = featBox + 4 * i;
+    float fmx = mapOx + 0.5f * (bx[0] + bx[2]);
+    float fmy = mapOy + 0.5f * (bx[1] + bx[3]);
+    float frx, fry;
+    cam3d.worldToCam(fmx, fmy, frx, fry);
+    float fbr = 0.5f * ((float)(bx[2] - bx[0]) + (float)(bx[3] - bx[1])) + 20.0f;
+    float fD = (fry + camBack) * cosP + camH * sinP;
+    if (fD + fbr * cosP < nearZ || fD - fbr > maxViewD) continue;
+    if (fabsf(frx) - fbr > maxLatR) continue;
+
+    uint8_t cls = featCls[i];
+    int np = featNp[i];
+    const uint8_t *pp = mapShow + featOff[i];
+
+    if (cls & 0x80) {
+      if (np < 3) continue;
+      int bw = bx[2] - bx[0], bh = bx[3] - bx[1];
+      if ((dropMinor && bw < 40 && bh < 40) || (dropRamp && bw < 18 && bh < 18)) continue;
+
+      int step = 1;
+      while ((np + step - 1) / step > 90) step++;
+      int cnt = 0;
+      bool anyFront = false;
+      for (int k = 0; k < np && cnt < 96; k += step) {
+        float wx = (float)(mapOx + rd16(pp + 4 * k));
+        float wy = (float)(mapOy + rd16(pp + 4 * k + 2));
+        float rx, ry;
+        cam3d.worldToCam(wx, wy, rx, ry);
+        float vy = ry + camBack;
+        ixc[cnt] = rx;
+        iyc[cnt] = vy * sinP - camH * cosP;
+        izc[cnt] = vy * cosP + camH * sinP;
+        if (izc[cnt] >= nearZ) anyFront = true;
+        cnt++;
+      }
+      if (!anyFront || cnt < 3) continue;
+
+      int outN = clipPolyNearZ(ixc, iyc, izc, cnt, nearZ, oxc, oyc, ozc);
+      if (outN < 3) continue;
+      for (int p = 0; p < outN; p++) {
+        float s = camF / ozc[p];
+        px[p] = CX + oxc[p] * s;
+        py[p] = py3d - oyc[p] * s;
+      }
+      fillPoly3D(fb, px, py, outN, (cls & 0x7F) == 11 ? C_WATER : C_PARK);
+    } else {
+      if (np < 2) continue;
+      int c = cls & 0x7F;
+      if (c < 1 || c > 5) c = 5;
+      if (dropMinor && c >= 4) continue;
+      if (dropRamp && c >= 5) continue;
+
+      uint16_t rc = (styleIdx() == ST_MINIMAL && c <= 2)
+        ? (nightOn ? C_MINIMAL_MAJOR_NIGHT : C_MINIMAL_MAJOR_DAY) : C_ROADM;
+      float w = fmaxf(2.0f, roadW[c] * wk);
+      float wx0 = (float)(mapOx + rd16(pp));
+      float wy0 = (float)(mapOy + rd16(pp + 2));
+      for (int k = 1; k < np; k++) {
+        float wx1 = (float)(mapOx + rd16(pp + 4 * k));
+        float wy1 = (float)(mapOy + rd16(pp + 4 * k + 2));
+        float dx = wx1 - wx0, dy = wy1 - wy0;
+        if (k + 1 < np && (dx * dx + dy * dy) * sc * sc < 2.0f) continue;
+        drawSeg3D(wx0, wy0, wx1, wy1, w, rc, false, false);
+        wx0 = wx1; wy0 = wy1;
+      }
+    }
+  }
+}

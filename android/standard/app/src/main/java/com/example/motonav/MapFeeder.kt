@@ -32,16 +32,20 @@ import kotlin.math.sqrt
 object MapFeeder {
     private const val PREFS = "motonav"
     private const val HALF = 1200.0            // 标准精细地图块半边长（米，覆盖 2.4km x 2.4km，2米/像素）
-    private const val MACRO_HALF = 3600.0      // 宏观大视野地图块半边长（米，覆盖 7.2km x 7.2km，6米/像素，适配 0.1x~0.2x）
+    private const val MACRO_HALF = 5400.0      // 宏观大视野地图块半边长（米，覆盖 10.8km x 10.8km，9米/像素，适配 0.1x~0.35x）
     private const val REFRESH = 650.0          // 离地图块中心超过这个距离就准备下一块
     private const val AHEAD = 450.0            // 新地图块中心往前方偏移，前面的路多下载一些
     const val MAX_BYTES = 190_000              // 圆屏地图缓冲 200KB，留余量
     const val MAX_FEAT = 7000
     private const val RESEND_MS = 4500L
 
-    fun desiredHalf(z: Double, sat: Boolean): Double {
+    fun desiredHalf(z: Double, sat: Boolean, currentHalf: Double = HALF): Double {
         if (sat) return SAT_HALF
-        return if (z < 0.25) MACRO_HALF else HALF
+        return if (currentHalf > HALF) {
+            if (z >= 0.55) HALF else MACRO_HALF
+        } else {
+            if (z < 0.28) MACRO_HALF else HALF
+        }
     }
 
     const val TYPE_CHUNK = 1
@@ -51,8 +55,13 @@ object MapFeeder {
     const val TYPE_BLD3D = 7                   // 3D立体楼块轮廓
 
     // v2.3 地图来源
-    const val SRC_AMAP = 3
+    const val SRC_AMAP = MapProviderPolicy.SOURCE_AMAP
+    const val SRC_OSM = MapProviderPolicy.SOURCE_OSM
     @Volatile var source = SRC_AMAP
+        private set
+    @Volatile var amapVectorMode = true
+        private set
+    @Volatile var osmCustomUrl = ""
         private set
     @Volatile var previewRaw: android.graphics.Bitmap? = null   // 高德原图（预览）
     @Volatile var previewCls: android.graphics.Bitmap? = null   // 归类上色后（预览）
@@ -123,14 +132,15 @@ object MapFeeder {
     private var lastPackMode = ""
 
     fun setUserZoom(z: Double) {
-        val oldHalf = desiredHalf(userZoom, satMode())
-        userZoom = z.coerceIn(0.20, 1.00)
-        val newHalf = desiredHalf(userZoom, satMode())
+        val curHalf = if (haveChunk) chunkHalf else HALF
+        val oldHalf = desiredHalf(userZoom, satMode(), curHalf)
+        userZoom = z.coerceIn(0.10, 1.40)
+        val newHalf = desiredHalf(userZoom, satMode(), curHalf)
         if (!enabled || routeOnly() || satMode()) return
 
-        // 缩放跨越了精细/宏观门限（例如由 0.7x 缩小至 0.2x/0.1x，或由 0.1x 放大回 0.7x）：
-        // 无论当前车辆是否在行驶，只要跨越门限立即标记并尽速拉取对应层级的底图填补视野！
-        if (newHalf != oldHalf) {
+        // 缩放跨越了精细/宏观滞后门限（缩小 < 0.28x 或放大 >= 0.55x）：
+        // 仅在确实需要切换层级时才触发拉图，避免缩放过程中频繁重抓
+        if (newHalf != oldHalf && newHalf != curHalf) {
             pendingZoomFetch = true
             triggerPendingZoomFetchIfReady()
         }
@@ -142,9 +152,11 @@ object MapFeeder {
             if (!pendingZoomFetch || !havePose || frame == null) return@post
             if (!fetching && (!haveChunk || chunkAcked)) {
                 val f = frame ?: return@post
-                val targetHalf = desiredHalf(userZoom, satMode())
+                val curHalf = if (haveChunk) chunkHalf else HALF
+                val targetHalf = desiredHalf(userZoom, satMode(), curHalf)
                 pendingZoomFetch = false
-                status = if (targetHalf > HALF) "切换到 7.2km 宏观大视野底图…" else "切换到标准精细底图…"
+                if (haveChunk && kotlin.math.abs(curHalf - targetHalf) <= 100) return@post
+                status = if (targetHalf > HALF) "切换到 10.8km 宏观大视野底图…" else "切换到标准精细底图…"
                 fetchChunk(f, poseX, poseY)
             }
         }
@@ -180,7 +192,8 @@ object MapFeeder {
     private var preparedRouteCoords: List<DoubleArray> = emptyList()
     @Volatile var buildingEnabled=true
         private set
-    fun buildingMode()=theme==MapStylePolicy.VICE_CITY && source==SRC_AMAP && buildingEnabled && BleLink.buildingsSupported
+    fun buildingMode()=theme==MapStylePolicy.VICE_CITY && source==SRC_AMAP && !amapVectorMode && buildingEnabled && BleLink.buildingsSupported
+    fun wantBuildings3D() = buildingEnabled && BleLink.buildingsSupported && theme != THEME_SAT && !routeOnly()
     fun setBuildingEnabled(value: Boolean) {
         buildingEnabled=value
         ctx?.getSharedPreferences(PREFS,Context.MODE_PRIVATE)?.edit()?.putBoolean("map_buildings",value)?.apply()
@@ -298,6 +311,9 @@ object MapFeeder {
         val sp = ctx!!.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         enabled = sp.getBoolean("map_on", true)
         buildingEnabled=sp.getBoolean("map_buildings",true)
+        amapVectorMode = sp.getBoolean("amap_vector_mode", true)
+        osmCustomUrl = sp.getString("osm_mvt_url", "") ?: ""
+        OsmVectorTileClient.customUrlTemplate = osmCustomUrl
         source = MapProviderPolicy.normalize(sp.getInt("map_src", SRC_AMAP))
         sp.edit().putInt("map_src",source).apply()
         // 试用版首次覆盖安装时选高德；保留原来源，用户之后的选择不再被覆盖。
@@ -454,6 +470,26 @@ object MapFeeder {
         handler.post { haveChunk = false; haveConfirmedChunk = false; confirmedRasterBytes = null; chunkSentPlainBytes = null; pendingBuildingBytes = null; lastFetchFail = 0L }      // 下次定位时按新来源重新下载
     }
 
+    fun setAmapVectorMode(on: Boolean) {
+        amapVectorMode = on
+        requestSerial++
+        fetching = false; capturing = false
+        ctx?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.putBoolean("amap_vector_mode", on)?.apply()
+        handler.post { haveChunk = false; haveConfirmedChunk = false; confirmedRasterBytes = null; chunkSentPlainBytes = null; pendingBuildingBytes = null; lastFetchFail = 0L }
+    }
+
+    fun setOsmCustomUrl(url: String) {
+        osmCustomUrl = url.trim()
+        OsmVectorTileClient.customUrlTemplate = osmCustomUrl
+        OsmVectorTileClient.clearMemoryCache()
+        ctx?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.putString("osm_mvt_url", osmCustomUrl)?.apply()
+        if (source == SRC_OSM) {
+            requestSerial++
+            fetching = false
+            handler.post { haveChunk = false; haveConfirmedChunk = false; lastFetchFail = 0L }
+        }
+    }
+
     /** v6.2 在 App 里改了 key：马上按新 key 重新下载地图（不用等 15 秒的失败冷却） */
     fun onKeysChanged() {
         clearOfflineRoute()
@@ -462,7 +498,11 @@ object MapFeeder {
         handler.post { haveChunk = false; haveConfirmedChunk = false; confirmedRasterBytes = null; chunkSentPlainBytes = null; pendingBuildingBytes = null; lastFetchFail = 0L }
     }
 
-    fun sourceName() = "高德"
+    fun sourceName() = when {
+        source == SRC_OSM -> "OSM矢量"
+        amapVectorMode -> "高德矢量"
+        else -> "高德光栅"
+    }
 
     fun setEnabled(on: Boolean) {
         enabled = on
@@ -525,11 +565,12 @@ object MapFeeder {
             offline.update(index)
             if (kotlin.math.hypot(x-onRoute.x,y-onRoute.y)<400) target=offline.plan.nodes[index]
         }
-        val wantedHalf = desiredHalf(userZoom, sat)
-        // 宏观大视野（0.1x~0.2x）按车辆当前视野全局对称截取覆盖，不锁死在 2.4km 路线离线节点
-        val wanted = if (wantedHalf <= HALF) target else null
-        val levelMismatch = haveChunk && (chunkType == TYPE_RASTER) && (kotlin.math.abs(chunkHalf - wantedHalf) > 100)
-        val needs=levelMismatch || (if (wanted!=null) !haveChunk || chunkType!=TYPE_RASTER ||
+        val wantedHalf = desiredHalf(userZoom, sat, if (haveChunk) chunkHalf else HALF)
+        // 宏观大视野（0.1x~0.35x）按车辆当前视野全局对称截取覆盖，不锁死在 2.4km 路线离线节点
+        val wanted = if (wantedHalf <= HALF && source == SRC_AMAP) target else null
+        val desiredType = if (sat) TYPE_RASTER else if (source == SRC_OSM || amapVectorMode) TYPE_CHUNK else TYPE_RASTER
+        val levelMismatch = haveChunk && (kotlin.math.abs(chunkHalf - wantedHalf) > 100 || chunkType != desiredType)
+        val needs=levelMismatch || (if (wanted!=null) !haveChunk ||
             kotlin.math.abs(wanted.x-chunkCx)>1 || kotlin.math.abs(wanted.y-chunkCy)>1
             else !haveChunk || MapCoveragePolicy.shouldRefresh(x-cx,y-cy,bearing,kmh,sat,basePreparationSeconds(),half,userZoom))
         if (pendingZoomFetch) triggerPendingZoomFetchIfReady()
@@ -557,7 +598,7 @@ object MapFeeder {
         val c = ctx
         val sat = satMode()
         val style = theme
-        val rasterHalf = desiredHalf(userZoom, sat)
+        val rasterHalf = desiredHalf(userZoom, sat, if (haveChunk) chunkHalf else HALF)
         val offline=offlineMaps
         val knownBuildings=if(src==SRC_AMAP && buildingMode() && !chunkSat)chunkBytes else null
         worker.execute {
@@ -583,7 +624,32 @@ object MapFeeder {
                     capturing = false
                 }
             }
-            // 1. 高德普通底图
+            // 1A. OSM 真矢量瓦片路线（含精确楼高 3D 建筑，不请求高德）
+            if (serial == requestSerial && !routeOnly() && bytes == null && src == SRC_OSM && c != null && !sat) {
+                try {
+                    val res = OsmVectorSource.build(
+                        c, f, reqCx, reqCy, rasterHalf,
+                        wantBuildings3D(), lastRouteXY, MAX_BYTES, MAX_FEAT
+                    ) { serial != requestSerial || routeOnly() }
+                    bytes = res.chunkBytes
+                    type = TYPE_CHUNK
+                    val bld3d = res.bld3dBytes
+                    if (bld3d != null) {
+                        handler.post {
+                            if (serial != requestSerial || routeOnly()) return@post
+                            bld3dId = (bld3dId + 1) and 0xFF
+                            bld3dBytes = bld3d
+                            bld3dAcked = false
+                            sendBld3d()
+                        }
+                    }
+                    val kmStr = "%.1f".format(rasterHalf * 2 / 1000.0)
+                    info = "OSM 真矢量 z${res.zoomLevel}（${res.tileCount} 瓦片），${res.chunkBytes.size / 1024} KB，覆盖 ${kmStr} 公里"
+                } catch (e: Exception) {
+                    err = "OSM：" + (e.message ?: e.javaClass.simpleName)
+                }
+            }
+            // 1B. 高德普通底图 / 高德端侧矢量化（绝不请求 OSM）
             if (serial == requestSerial && !routeOnly() && bytes == null && src == SRC_AMAP && c != null && !sat) {
                 try {
                     val cached=if (offlineNode!=null && rasterHalf <= HALF) offline?.read(offlineNode) ?: offline?.readBase(offlineNode) else null
@@ -607,8 +673,9 @@ object MapFeeder {
                         capturing = true
                         try {
                             val allowBld = buildingMode()
+                            val wantBld = wantBuildings3D()
                             AmapSdkRaster.build(f,reqCx,reqCy,rasterHalf,makePreview=true,
-                                shouldCancel={ serial!=requestSerial },includeBuildings=allowBld,style=style,
+                                shouldCancel={ serial!=requestSerial },includeBuildings=wantBld,style=style,
                                 onBaseReady=if (allowBld) { baseBytesRaw ->
                                     earlyBaseSent = true
                                     val carriedBase = BuildingContinuity.merge(baseBytesRaw, knownBuildings)
@@ -626,7 +693,7 @@ object MapFeeder {
                                         chunkBuildingsComplete = carriedBase.complete
                                         chunkId = (chunkId + 1) and 0xFF; chunkAcked = false
                                         val kmStr = "%.1f".format(rasterHalf * 2 / 1000.0)
-                                        val mppStr = if (rasterHalf > HALF) "6" else "2"
+                                        val mppStr = if (rasterHalf > HALF) "9" else "2"
                                         chunkInfo = "地图块 #$chunkId：${themeName(style)} · 高德普通底图，${baseBytes.size / 1024} KB，覆盖 ${kmStr} 公里，${mppStr} 米/像素" + (if(carriedBase.retained>0) "（保留重叠楼块）" else "")
                                         status = "普通底图已生成，正在传到圆屏"
                                         sendChunk()
@@ -649,7 +716,19 @@ object MapFeeder {
                     // 缓存只保存这块真正完整的取图；旧楼块拼到普通图不冒充完成。
                     if (offlineNode!=null && cached==null) try { offline?.store(offlineNode,r.bytes) } catch (_: Exception) { }
                     val kmStr = "%.1f".format(rasterHalf * 2 / 1000.0)
-                    val mppStr = if (rasterHalf > HALF) "6" else "2"
+                    val mppStr = if (rasterHalf > HALF) "9" else "2"
+                    if (amapVectorMode) {
+                        val vecBytes = RasterVectorizer.vectorizePacket(
+                            r.bytes, reqCx, reqCy, rasterHalf, MAX_BYTES, MAX_FEAT
+                        ) { serial != requestSerial || routeOnly() }
+                        if (vecBytes != null) {
+                            bytes = vecBytes
+                            type = TYPE_CHUNK
+                            if (r.previewRaw != null) { previewRaw = r.previewRaw; previewCls = r.previewCls; previewVer++ }
+                            info = "高德端侧矢量化，${vecBytes.size / 1024} KB，覆盖 ${kmStr} 公里" + (if (cached != null) "（离线转换）" else "")
+                        }
+                    }
+                    if (bytes == null) {
                     if (earlyBaseSent) {
                         val fullBytes = r.bytes
                         if (r.previewRaw!=null) { previewRaw = r.previewRaw; previewCls = r.previewCls; previewVer++ }
@@ -692,6 +771,7 @@ object MapFeeder {
                     bytes = r.bytes; type = TYPE_RASTER
                     if (r.previewRaw!=null) { previewRaw = r.previewRaw; previewCls = r.previewCls; previewVer++ }
                     info = if (src==SRC_AMAP) "高德 SDK 无字底图，${r.bytes.size/1024} KB" else "高德 ${r.tiles} 张瓦片（缓存 ${r.fromCache}），${r.bytes.size / 1024} KB"
+                    }
                 } catch (e: Exception) {
                     err = (if (src==SRC_AMAP) "高德：" else "高德：") + (e.message ?: e.javaClass.simpleName)
                     val fallback = preparedBase

@@ -146,13 +146,14 @@ object AmapSdkRaster {
                 catch(_: OutOfMemoryError){state="楼块处理内存不足，先显示普通底图"}
             } else if(includeBuildings && half > 1200.0) {
                 try {
-                    // 宏观视野（0.2x，7.2km × 7.2km @ 6m/px）：中心 3.6km × 3.6km（3x3 个 1.2km 近景瓦片）完整覆盖圆屏可视区
+                    // 宏观视野（0.1x~0.3x，10.8km × 10.8km @ 9m/px）：中心 3.6km × 3.6km（3x3 个 1.2km 近景瓦片）完整覆盖中心区
                     val roofs=raw.clone()
-                    val baseX = x0 + 1800
-                    val baseY = y0 - 1800
+                    val pad = half - 1800.0
+                    val baseX = (x0 + pad).roundToInt()
+                    val baseY = (y0 - pad).roundToInt()
                     val scale = (mpp / 2.0).roundToInt().coerceAtLeast(1)
-                    val tileOut = 600 / scale
-                    val dstOrigin = (1800.0 / mpp).roundToInt()
+                    val tileOut = (1200.0 / mpp).roundToInt()
+                    val dstOrigin = (pad / mpp).roundToInt()
                     for(ty in 0..2)for(tx in 0..2) {
                         cancelled()
                         val x = baseX + tx * 1200; val y = baseY - ty * 1200
@@ -163,25 +164,25 @@ object AmapSdkRaster {
                         }
                         val ox = dstOrigin + tx * tileOut
                         val oy = dstOrigin + ty * tileOut
-                        for(j in 0 until tileOut) {
-                            val dy = oy + j
-                            if(dy !in 0 until n) continue
-                            val dstRow = dy * n
-                            val sy0 = j * scale
-                            for(i in 0 until tileOut) {
-                                val dx = ox + i
-                                if(dx !in 0 until n) continue
-                                val sx0 = i * scale
-                                var hits = 0
-                                for(kj in 0 until scale) {
-                                    val mRow = (sy0 + kj) * 600 + sx0
-                                    for(ki in 0 until scale) {
-                                        if(mask[mRow + ki].toInt() != 0) hits++
+                            for(j in 0 until tileOut) {
+                                val dy = oy + j
+                                if(dy !in 0 until n) continue
+                                val dstRow = dy * n
+                                val sy0 = ((j * 600) / tileOut).coerceAtMost(600 - scale)
+                                for(i in 0 until tileOut) {
+                                    val dx = ox + i
+                                    if(dx !in 0 until n) continue
+                                    val sx0 = ((i * 600) / tileOut).coerceAtMost(600 - scale)
+                                    var hits = 0
+                                    for(kj in 0 until scale) {
+                                        val mRow = (sy0 + kj) * 600 + sx0
+                                        for(ki in 0 until scale) {
+                                            if(mask[mRow + ki].toInt() != 0) hits++
+                                        }
                                     }
+                                    if(hits >= 3) roofs[dstRow + dx] = 0xffff00ff.toInt()
                                 }
-                                if(hits >= 3) roofs[dstRow + dx] = 0xffff00ff.toInt()
                             }
-                        }
                     }
                     // 消除 3x3 宏观子瓦片接缝处的 1px 建筑断裂
                     for(seam in intArrayOf(dstOrigin + tileOut, dstOrigin + tileOut * 2)) {

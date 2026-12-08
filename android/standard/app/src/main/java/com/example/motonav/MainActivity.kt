@@ -205,7 +205,9 @@ class MainActivity : AppCompatActivity() {
             handler.postDelayed({ requestPermissions(CallWatcher.PERMS, 7) }, 800)
         // v6.2 还没填高德 key：第一次打开直接弹出填写页
         // v6.5 打开 App 时还有 key 没填（第一次打开时两个都没填）：直接弹出填写页
-        if (savedInstanceState == null && !Keys.allFilled(this)) handler.post { showKeyDialog(first = true) }
+        if (savedInstanceState == null && MapFeeder.source == MapFeeder.SRC_AMAP && !Keys.allFilled(this)) {
+            handler.post { showKeyDialog(first = true) }
+        }
     }
 
     private lateinit var mainPages: MainPagesShell
@@ -829,20 +831,8 @@ class MainActivity : AppCompatActivity() {
     private fun subhead(t: String, top: Int = 12) = label(t, 14f, TEXT).apply { setPadding(0, dp(top), 0, dp(8)) }
     private fun note(t: String) = label(t, 12f, SUB).apply { setPadding(0, dp(6), 0, 0) }
 
-    /** 圆屏显示：地图引擎来源、小地图开关、风格、夜间配色、清爽模式、行程环、弯道上色、走过的路线、预判 */
+    /** 圆屏显示：小地图开关、风格、夜间配色、清爽模式、行程环、弯道上色、走过的路线、预判 */
     private fun mapSection(card: LinearLayout) {
-        card.addView(subhead("地图引擎与服务商"))
-        card.addView(segmented(listOf(
-            MapProviderType.AMAP.id to "高德 (国内)",
-            MapProviderType.MAPBOX_OSM.id to "OSM/Mapbox (待实现)"
-        ), { MapProviderType.AMAP.id }) {
-            if (it != MapProviderType.AMAP.id) {
-                Toast.makeText(this, "OSM/Mapbox 国际引擎正在适配中，暂未开放切换", Toast.LENGTH_SHORT).show()
-            }
-        })
-        card.addView(note("当前版本仅支持高德地图；OSM/Mapbox 国际引擎仍在适配中，暂未开放切换"))
-        card.addView(divider(top = 10))
-
         card.addView(settingRow("显示小地图", "关掉后圆屏只显示大箭头", toggle({ MapFeeder.enabled }) { MapFeeder.setEnabled(it) }))
         card.addView(divider())
         // v6.0 风格：右边小预览图，点「更换」打开全屏风格卡片
@@ -1277,16 +1267,83 @@ class MainActivity : AppCompatActivity() {
     private fun screenSummary(): String =
         "亮度" + (if (Brightness.auto) "自动" else "手动") + " · 方向 ${MapFeeder.screenDeg}° · 来电显示" + (if (CallWatcher.enabled) "开" else "关")
 
-    /** v6.2 Key 设置：显示两个 key 填没填，点「填写 / 修改」弹出填写页 */
+    /** 导航设置：地图引擎（高德 / OSM 矢量）与高德 Key、矢量化/MVT 配置联动 */
     private fun keySection(card: LinearLayout) {
+        card.addView(subhead("地图引擎与服务商", top = 2))
+        val sourceNote = label("", 12f, SUB).apply { setPadding(0, dp(6), 0, dp(8)) }
+        val amapGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val osmGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        fun syncProviderVisibility() {
+            val isOsm = MapFeeder.source == MapFeeder.SRC_OSM
+            amapGroup.visibility = if (isOsm) View.GONE else View.VISIBLE
+            osmGroup.visibility = if (isOsm) View.VISIBLE else View.GONE
+            sourceNote.text = if (isOsm) {
+                "当前：OSM 矢量地图（全球覆盖 · 真实楼高 · 免高德 Key 显示底图，绝不走高德取图）"
+            } else {
+                "当前：高德地图（国内推荐 · 严格只用高德 SDK，绝不请求 OSM）"
+            }
+        }
+
+        card.addView(segmented(listOf(
+            MapFeeder.SRC_AMAP to "高德 (国内)",
+            MapFeeder.SRC_OSM to "OSM 矢量"
+        ), { MapFeeder.source }) { src ->
+            MapFeeder.setSource(src)
+            MapProviderManager.setActiveType(
+                this,
+                if (src == MapFeeder.SRC_OSM) MapProviderType.MAPBOX_OSM else MapProviderType.AMAP
+            )
+            syncProviderVisibility()
+        })
+        card.addView(sourceNote)
+        card.addView(divider(top = 6))
+
+        // 高德专属配置联动区
         val amapSub = label("", 12f, SUB)
-        card.addView(settingRow("高德 key", null, textLink("填写 / 修改") { showKeyDialog(first = false) }, amapSub))
-        // StopWatch专版：天气页已改造为圆屏设置，停止手机端天气轮询
+        amapGroup.addView(settingRow("高德 key", null, textLink("填写 / 修改") { showKeyDialog(first = false) }, amapSub))
+        amapGroup.addView(divider())
+        amapGroup.addView(settingRow("高德端侧矢量化", "将高德底图端侧转为无限放大矢量；关闭则回退高德光栅",
+            toggle({ MapFeeder.amapVectorMode }) { MapFeeder.setAmapVectorMode(it) }))
+        card.addView(amapGroup)
+
+        // OSM 专属配置联动区
+        val osmUrlSub = label("", 12f, SUB)
+        osmGroup.addView(settingRow("OSM 矢量瓦片源", null, textLink("自定义 URL") {
+            val input = EditText(this).apply {
+                setText(MapFeeder.osmCustomUrl)
+                hint = "https://.../planet/{z}/{x}/{y}.pbf"
+                setSingleLine(true)
+            }
+            android.app.AlertDialog.Builder(this, NavStyle.dialogTheme())
+                .setTitle("自定义 OSM MVT 瓦片模板")
+                .setView(input)
+                .setPositiveButton("保存") { _, _ ->
+                    MapFeeder.setOsmCustomUrl(input.text?.toString().orEmpty())
+                    toast(if (MapFeeder.osmCustomUrl.isEmpty()) "已恢复默认 OpenFreeMap" else "已保存自定义 MVT 模板")
+                }
+                .setNegativeButton("取消", null)
+                .show()
+        }, osmUrlSub))
+        val osmKeyHint = label("", 12f, SUB).apply { setPadding(0, dp(4), 0, 0) }
+        osmGroup.addView(osmKeyHint)
+        card.addView(osmGroup)
+
+        syncProviderVisibility()
         refreshers += {
+            syncProviderVisibility()
             val a = Keys.amap(this)
-            amapSub.text = Keys.mask(a) + (if (a.isEmpty()) "：导航、搜索、定位都用不了" else if (a != Keys.appliedAmap) "（重启 App 后生效）" else "") +
-                "\n导航、搜索、定位、普通底图和卫星图用它"
+            amapSub.text = Keys.mask(a) + (if (a.isEmpty()) "：高德导航、搜索、定位与高德底图需要它" else if (a != Keys.appliedAmap) "（重启 App 后生效）" else "") +
+                "\n导航、搜索、定位、高德底图和卫星图用它"
             amapSub.setTextColor(if (a.isEmpty()) RED else SUB)
+
+            val custom = MapFeeder.osmCustomUrl
+            osmUrlSub.text = if (custom.isEmpty()) "默认：OpenFreeMap 全球免费矢量源（免 Key）" else "自定义：$custom"
+            osmKeyHint.text = if (a.isEmpty()) {
+                "提示：当前未填高德 Key，OSM 底图可正常显示；如需使用高德国内算路/搜索，可切回高德或补充 Key。"
+            } else {
+                "高德 Key 已就绪（${Keys.mask(a)}），国内算路与定位可正常配合 OSM 矢量底图使用。"
+            }
         }
     }
 
@@ -1327,13 +1384,17 @@ class MainActivity : AppCompatActivity() {
                     "\nApp $APP_VERSION · 后台服务${if (NavService.running) "运行中" else "未运行"}"
             }
         }
-        card.addView(subhead("地图来源"))
-        card.addView(label("地图来源：高德（普通底图和卫星图）", 13f, SUB))
-        card.addView(note("高德底图支持后台服务息屏取图；出发前准备好沿线离线地图，可减少途中等待。可随时选回高德。"))
-        card.addView(settingRow("俯视楼块（实验）", "高德建筑轮廓；需要楼块实验固件，取图未完成时继续显示普通底图",
+        card.addView(subhead("地图来源与楼块"))
+        val devSrcLabel = label("", 13f, SUB)
+        card.addView(devSrcLabel)
+        card.addView(settingRow("俯视楼块（实验）", "3D 立体建筑轮廓（OSM 含精确楼高，高德从差分解算）",
             toggle({MapFeeder.buildingEnabled}){MapFeeder.setBuildingEnabled(it)}))
-        card.addView(pillButton("显示 / 隐藏高德取图预览", STROKE) { AmapCaptureHost.togglePreview() },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(40)))
+        val previewBtn = pillButton("显示 / 隐藏高德取图预览", STROKE) { AmapCaptureHost.togglePreview() }
+        card.addView(previewBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)))
+        refreshers += {
+            devSrcLabel.text = "当前数据源：${MapFeeder.sourceName()}（可在「导航设置」页签切换）"
+            previewBtn.visibility = if (MapFeeder.source == MapFeeder.SRC_OSM) View.GONE else View.VISIBLE
+        }
         card.addView(subhead("屏幕数据线速度", top = 14))
         card.addView(segmented(listOf(40 to "40 标准", 60 to "60", 80 to "80"), { BleLink.screenMhz }) { BleLink.send("#q,$it") })
         card.addView(note("越快画面撕裂越轻；花屏就切回 40。切换后圆屏会自动重启"))

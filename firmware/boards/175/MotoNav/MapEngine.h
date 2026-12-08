@@ -1550,7 +1550,7 @@ void sendPendingAck() {
   }
   static unsigned long lastZoomSyncAt = 0;
   if (mapModeActive() && pendingEvt.length() == 0 && (millis() - lastZoomSyncAt > 3500)) {
-    bool macroWanted = (userMapScale < 0.25f);
+    bool macroWanted = (userMapScale < 0.35f);
     bool macroHave = (rasMpp > 4.0f && rasterValid);
     if (rasterValid && (macroWanted != macroHave)) {
       lastZoomSyncAt = millis();
@@ -1800,8 +1800,8 @@ void drawMapZoomSlider(uint32_t now) {
   }
 
   // 4. 当前缩放倍率滑块指示点 (Knob，用户要求保留常驻显示)
-  // userMapScale (0.20f ~ 1.00f) 线性映射到 114° (缩小) ~ 66° (放大)
-  float p = constrain((userMapScale - 0.20f) / (1.00f - 0.20f), 0.0f, 1.0f);
+  // userMapScale (0.10f ~ 1.40f) 线性映射到 114° (缩小) ~ 66° (放大)
+  float p = constrain((userMapScale - 0.10f) / (1.40f - 0.10f), 0.0f, 1.0f);
   float knobDeg = 114.0f - p * 48.0f; // 66° ~ 114°
   float knobRad = knobDeg * (float)M_PI / 180.0f;
   int kx = (int)lroundf(CX + R_slider * sinf(knobRad));
@@ -3199,7 +3199,7 @@ void drawMapFrame() {
   }
 
   // 目标缩放比例与平滑过渡：
-  float targetS = constrain(userMapScale, 0.20f, 1.00f);
+  float targetS = constrain(userMapScale, 0.10f, 1.40f);
   if (mapZoomActive) {
     // 双击按住滑动缩放时：45ms 极速响应紧贴手指，同时吸收离散触摸报点抖动
     viewScale += (targetS - viewScale) * (1.0f - expf(-vdt / 0.045f));

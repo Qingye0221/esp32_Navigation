@@ -264,6 +264,27 @@ object MapGeo {
         return b.b.toByteArray()
     }
 
+    /** 将矢量地图块压缩为 ZCHK（'Z','C','H','K' + u32 rawLen + zlib），仅当压缩后更小时启用 */
+    fun encodeChunkCompressed(frameId: Int, cx: Double, cy: Double, half: Double,
+                              feats: List<Feature>, maxBytes: Int, maxFeat: Int): ByteArray {
+        val raw = encodeChunk(frameId, cx, cy, half, feats, maxBytes, maxFeat)
+        val deflater = java.util.zip.Deflater(java.util.zip.Deflater.DEFAULT_COMPRESSION)
+        val out = java.io.ByteArrayOutputStream(raw.size)
+        out.write('Z'.code); out.write('C'.code); out.write('H'.code); out.write('K'.code)
+        out.write(raw.size and 0xFF); out.write((raw.size shr 8) and 0xFF)
+        out.write((raw.size shr 16) and 0xFF); out.write((raw.size shr 24) and 0xFF)
+        deflater.setInput(raw)
+        deflater.finish()
+        val buf = ByteArray(4096)
+        while (!deflater.finished()) {
+            val n = deflater.deflate(buf)
+            if (n > 0) out.write(buf, 0, n)
+        }
+        deflater.end()
+        val compressed = out.toByteArray()
+        return if (compressed.size < raw.size) compressed else raw
+    }
+
     /**
      * 导航路线：u16 坐标系编号, i32 起点 x, i32 起点 y（米）, u16 点数, 之后每点 (i16 dx, i16 dy) 相对上一点
      */

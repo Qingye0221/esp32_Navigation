@@ -15,22 +15,22 @@ object MapProviderManager {
     private var activeProviderType = MapProviderType.AMAP
 
     fun init(context: Context) {
-        // 当前版本第三方开源引擎（OSM/Mapbox）未完全落地，强制使用高德地图
-        activeProviderType = MapProviderType.AMAP
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putInt(KEY_ACTIVE_PROVIDER, MapProviderType.AMAP.id)
-            .apply()
+        val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val savedId = sp.getInt(KEY_ACTIVE_PROVIDER, MapProviderType.AMAP.id)
+        activeProviderType = if (savedId == MapProviderType.MAPBOX_OSM.id) {
+            MapProviderType.MAPBOX_OSM
+        } else {
+            MapProviderType.AMAP
+        }
     }
 
-    fun getActiveType(): MapProviderType = MapProviderType.AMAP
+    fun getActiveType(): MapProviderType = activeProviderType
 
     fun setActiveType(context: Context, type: MapProviderType) {
-        // 暂未开放第三方地图，强制保持高德地图
-        activeProviderType = MapProviderType.AMAP
+        activeProviderType = type
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putInt(KEY_ACTIVE_PROVIDER, MapProviderType.AMAP.id)
+            .putInt(KEY_ACTIVE_PROVIDER, type.id)
             .apply()
     }
 

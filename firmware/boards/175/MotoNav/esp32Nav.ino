@@ -420,7 +420,7 @@ void setup() {
     themeIdx = pr.getInt("maptheme", 1);
     if (themeIdx < 0 || themeIdx >= THEME_N) themeIdx = 1;
     userMapScale = pr.getFloat("mapzoom", 0.7f);
-    if (userMapScale < 0.2f || userMapScale > 1.0f || isnan(userMapScale)) userMapScale = 0.7f;
+    if (userMapScale < 0.10f || userMapScale > 1.40f || isnan(userMapScale)) userMapScale = 0.7f;
     userMapPitch = pr.getFloat("mappitch", 90.0f);
     if (userMapPitch < 20.0f || userMapPitch > 90.0f || isnan(userMapPitch)) userMapPitch = 90.0f;
     viewPitch = userMapPitch;
