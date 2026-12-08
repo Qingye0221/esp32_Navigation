@@ -381,11 +381,40 @@ static inline void drawLine3DClip(int x0, int y0, int x1, int y1, uint16_t color
   gfx->drawLine(x0, y0, x1, y1, color);
 }
 
-// ================= 路线两侧 3D 立体建筑绘制（画家算法 + 背面剔除） =================
+// ================= 路线两侧 3D 立体建筑绘制（画家算法 + 背面剔除 + 近平面裁剪） =================
 struct Bld3DSortEntry {
   uint16_t idx;
   float depth;
 };
+
+// 对 3D 凸多边形按近裁剪面 zc >= nearZ 做 Sutherland-Hodgman 裁剪
+static inline int clipPolyNearZ(const float *ix, const float *iy, const float *iz, int n,
+                                float nearZ, float *ox, float *oy, float *oz) {
+  int outN = 0;
+  for (int i = 0; i < n; i++) {
+    int j = (i + 1 == n) ? 0 : i + 1;
+    float z0 = iz[i], z1 = iz[j];
+    bool in0 = (z0 >= nearZ);
+    bool in1 = (z1 >= nearZ);
+    if (in0 && in1) {
+      ox[outN] = ix[j]; oy[outN] = iy[j]; oz[outN] = z1; outN++;
+    } else if (in0 && !in1) {
+      float t = (nearZ - z0) / (z1 - z0);
+      ox[outN] = ix[i] + (ix[j] - ix[i]) * t;
+      oy[outN] = iy[i] + (iy[j] - iy[i]) * t;
+      oz[outN] = nearZ;
+      outN++;
+    } else if (!in0 && in1) {
+      float t = (nearZ - z0) / (z1 - z0);
+      ox[outN] = ix[i] + (ix[j] - ix[i]) * t;
+      oy[outN] = iy[i] + (iy[j] - iy[i]) * t;
+      oz[outN] = nearZ;
+      outN++;
+      ox[outN] = ix[j]; oy[outN] = iy[j]; oz[outN] = z1; outN++;
+    }
+  }
+  return outN;
+}
 
 __attribute__((optimize("O3")))
 void drawBuildings3D() {
@@ -395,6 +424,12 @@ void drawBuildings3D() {
   if (!fb) return;
 
   const float camBack = cam3d.camBack;
+  const float camH    = cam3d.camHeight;
+  const float sinP    = cam3d.sinP;
+  const float cosP    = cam3d.cosP;
+  const float camF    = cam3d.camF;
+  const float py3d    = cam3d.py3d;
+  const float nearZ   = cam3d.nearZ;
   const float maxViewD = 650.0f / cam3d.sc;
   const float maxLatR  = 420.0f / cam3d.sc;
 
@@ -407,11 +442,20 @@ void drawBuildings3D() {
     float my = bld3dOy + 0.5f * (it.miny + it.maxy);
     float rx, ry;
     cam3d.worldToCam(mx, my, rx, ry);
-    // 仅避让车辆后方（车辆与摄像头之间）的高楼，保留车头前方的临街建筑
-    if (ry < 2.0f) continue;
-    float D = (ry + camBack) * cam3d.cosP + cam3d.camHeight * cam3d.sinP;
-    if (D < cam3d.nearZ + 6.0f || D > maxViewD) continue;
-    if (fabsf(rx) > maxLatR) continue;
+    // 用建筑包围半径做视锥与近/远平面剔除，避免整栋楼在刚靠近车辆时凭空消失
+    float br = 0.5f * ((float)(it.maxx - it.minx) + (float)(it.maxy - it.miny));
+    float D = (ry + camBack) * cosP + camH * sinP;
+    if (D + br * cosP < nearZ || D - br > maxViewD) continue;
+    if (fabsf(rx) - br > maxLatR) continue;
+    float hMax = (float)it.heightM * cam3d.bldgScale;
+    float vyTop = ry + br + camBack;
+    float vzTop = hMax - camH;
+    float zcTop = vyTop * cosP - vzTop * sinP;
+    if (zcTop >= nearZ) {
+      float ycTop = vyTop * sinP + vzTop * cosP;
+      float syTop = py3d - camF * (ycTop / zcTop);
+      if (syTop > (float)LCD_HEIGHT + 8.0f) continue;
+    }
     if (visN < 64) {
       vis[visN++] = {(uint16_t)i, D};
     } else {
@@ -459,8 +503,9 @@ void drawBuildings3D() {
     edgeCol   = TH.road;
   }
 
-  float bx[8], by[8], tx[8], ty[8];
   float crx[8], cry[8];
+  float bxc[8], byc[8], bzc[8];
+  float txc[8], tyc[8], tzc[8];
 
   for (int vi = 0; vi < visN; vi++) {
     const Bld3DItem &it = bld3dItems[vis[vi].idx];
@@ -468,20 +513,26 @@ void drawBuildings3D() {
     if (nv < 3 || nv > 8) continue;
     float h = (float)it.heightM * cam3d.bldgScale;
     if (h < 1.0f) continue;
-    bool ok = true;
+
+    bool anyInFront = false;
+    float vzB = -camH;
+    float vzT = h - camH;
     for (int k = 0; k < nv; k++) {
       float wx = (float)(bld3dOx + bld3dVerts[2 * (it.vOffset + k)]);
       float wy = (float)(bld3dOy + bld3dVerts[2 * (it.vOffset + k) + 1]);
       cam3d.worldToCam(wx, wy, crx[k], cry[k]);
-      float sB, sT;
-      if (!cam3d.projectCam(crx[k], cry[k], 0.0f, bx[k], by[k], sB) ||
-          !cam3d.projectCam(crx[k], cry[k], h,    tx[k], ty[k], sT)) {
-        ok = false; break;
-      }
+      float vy = cry[k] + camBack;
+      bxc[k] = crx[k];
+      byc[k] = vy * sinP + vzB * cosP;
+      bzc[k] = vy * cosP - vzB * sinP;
+      txc[k] = crx[k];
+      tyc[k] = vy * sinP + vzT * cosP;
+      tzc[k] = vy * cosP - vzT * sinP;
+      if (bzc[k] >= nearZ || tzc[k] >= nearZ) anyInFront = true;
     }
-    if (!ok) continue;
+    if (!anyInFront) continue;
 
-    // 1. 绘制朝向相机的立面（背面剔除）
+    // 1. 绘制朝向相机的立面（背面剔除 + 近裁剪面裁剪）
     for (int k = 0; k < nv; k++) {
       int kn = (k + 1 == nv) ? 0 : k + 1;
       float ex = crx[kn] - crx[k];
@@ -493,18 +544,39 @@ void drawBuildings3D() {
       // 从面中心指向相机水平投影 (0, -camBack) 的向量点积
       if (nx * (0.0f - mx) + ny * (-camBack - my) <= 0.0f) continue;
 
-      float qx[4] = {bx[k], bx[kn], tx[kn], tx[k]};
-      float qy[4] = {by[k], by[kn], ty[kn], ty[k]};
+      float wix[4] = {bxc[k], bxc[kn], txc[kn], txc[k]};
+      float wiy[4] = {byc[k], byc[kn], tyc[kn], tyc[k]};
+      float wiz[4] = {bzc[k], bzc[kn], tzc[kn], tzc[k]};
+      float wox[5], woy[5], woz[5];
+      int wn = clipPolyNearZ(wix, wiy, wiz, 4, nearZ, wox, woy, woz);
+      if (wn < 3) continue;
+
+      float qx[5], qy[5];
+      for (int p = 0; p < wn; p++) {
+        float s = camF / woz[p];
+        qx[p] = CX + wox[p] * s;
+        qy[p] = py3d - woy[p] * s;
+      }
       // 简单方向光照明（右前方为阳面）
       bool sunny = (nx * 0.65f - ny * 0.76f) > 0.0f;
-      fillConvexPoly3D(fb, qx, qy, 4, sunny ? wallLight : wallDark);
+      fillConvexPoly3D(fb, qx, qy, wn, sunny ? wallLight : wallDark);
     }
 
-    // 2. 绘制屋顶平面与细描边（允许高楼屋顶突破地平线）
-    fillConvexPoly3D(fb, tx, ty, nv, roofCol);
-    for (int k = 0; k < nv; k++) {
-      int kn = (k + 1 == nv) ? 0 : k + 1;
-      drawLine3DClip((int)tx[k], (int)ty[k], (int)tx[kn], (int)ty[kn], edgeCol);
+    // 2. 绘制屋顶平面与细描边（近裁剪面裁剪，允许高楼屋顶突破地平线）
+    float rox[9], roy[9], roz[9];
+    int rn = clipPolyNearZ(txc, tyc, tzc, nv, nearZ, rox, roy, roz);
+    if (rn >= 3) {
+      float rx2d[9], ry2d[9];
+      for (int p = 0; p < rn; p++) {
+        float s = camF / roz[p];
+        rx2d[p] = CX + rox[p] * s;
+        ry2d[p] = py3d - roy[p] * s;
+      }
+      fillConvexPoly3D(fb, rx2d, ry2d, rn, roofCol);
+      for (int p = 0; p < rn; p++) {
+        int pn = (p + 1 == rn) ? 0 : p + 1;
+        drawLine3DClip((int)rx2d[p], (int)ry2d[p], (int)rx2d[pn], (int)ry2d[pn], edgeCol);
+      }
     }
   }
 }

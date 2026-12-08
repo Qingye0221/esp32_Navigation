@@ -1974,23 +1974,40 @@ void drawMapZoomSlider(uint32_t now) {
   }
 }
 
-// 缩放倍率 HUD 浮层 (滑动调节缩放时显示)
-void drawMapZoomHint(uint32_t now) {
-  if (now >= mapZoomHintUntil) return;
-  int cardW = 140, cardH = 38;
-  int cardX = CX - cardW / 2;
-  int cardY = 282;
-  uint16_t borderCol = mapZoomActive ? 0x07E0 : 0x4A69; // 正在操作时边框高亮绿色
-  drawTranslucentRoundRect(cardX, cardY, cardW, cardH, 12, 0x0000, 200);
-  gfx->drawRoundRect(cardX, cardY, cardW, cardH, 12, borderCol);
-  
-  char buf[20];
-  if (!userZoomOverridden) {
+// 缩放倍率 & 2D/3D 俯仰角共用 HUD 胶囊浮层（位于屏幕上部中间）
+void drawMapHudHint(uint32_t now) {
+  const bool showZoom = (now < mapZoomHintUntil);
+  const bool showPitch = (now < mapPitchHintUntil) && (styleIdx() != ST_DRAGON);
+  if (!showZoom && !showPitch) return;
+
+  bool usePitch = false;
+  if (showPitch && !showZoom) {
+    usePitch = true;
+  } else if (showPitch && showZoom) {
+    if (mapPitchActive && !mapZoomActive) usePitch = true;
+    else if (mapZoomActive && !mapPitchActive) usePitch = false;
+    else usePitch = (mapPitchHintUntil >= mapZoomHintUntil);
+  }
+
+  const int cardW = 108, cardH = 28, cardR = 14;
+  const int cardX = CX - cardW / 2;
+  const int cardY = 156;
+  const bool active = usePitch ? mapPitchActive : mapZoomActive;
+  const uint16_t borderCol = active ? 0x07E0 : 0x4A69; // 正在操作时边框高亮绿色
+  drawTranslucentRoundRect(cardX, cardY, cardW, cardH, cardR, 0x0000, 200);
+  gfx->drawRoundRect(cardX, cardY, cardW, cardH, cardR, borderCol);
+
+  char buf[24];
+  if (usePitch) {
+    int deg = (int)lroundf(userMapPitch);
+    if (deg >= 89) snprintf(buf, sizeof(buf), "2D 90\xC2\xB0");
+    else           snprintf(buf, sizeof(buf), "3D %d\xC2\xB0", deg);
+  } else if (!userZoomOverridden) {
     snprintf(buf, sizeof(buf), "AUTO %.1fx", userMapScale);
   } else {
     snprintf(buf, sizeof(buf), "ZOOM %.1fx", userMapScale);
   }
-  drawAaString((float)CX, (float)(cardY + cardH / 2), buf, 1.8f, 1.05f, 11.5f, C_WHITE, true);
+  drawAaString((float)CX, (float)(cardY + cardH / 2), buf, 1.55f, 1.0f, 10.5f, C_WHITE, true);
 }
 
 // 屏幕左侧边缘半透明 2D/3D 俯仰视角滑轨（与右侧缩放滑轨严格左右镜像对称）
@@ -2065,21 +2082,7 @@ void drawMapPitchSlider(uint32_t now) {
   }
 }
 
-void drawMapPitchHint(uint32_t now) {
-  if (now >= mapPitchHintUntil || styleIdx() == ST_DRAGON) return;
-  int cardW = 140, cardH = 38;
-  int cardX = CX - cardW / 2;
-  int cardY = 240;
-  uint16_t borderCol = mapPitchActive ? 0x07E0 : 0x4A69;
-  drawTranslucentRoundRect(cardX, cardY, cardW, cardH, 12, 0x0000, 200);
-  gfx->drawRoundRect(cardX, cardY, cardW, cardH, 12, borderCol);
 
-  char buf[20];
-  int deg = (int)lroundf(userMapPitch);
-  if (deg >= 89) snprintf(buf, sizeof(buf), "2D  90");
-  else           snprintf(buf, sizeof(buf), "3D  %d", deg);
-  drawAaString((float)CX, (float)(cardY + cardH / 2), buf, 1.8f, 1.05f, 11.5f, C_WHITE, true);
-}
 
 // 到达目的地底部半圆形常驻提示（圆弧边贴合圆屏底部物理边缘，呼吸光晕，点击退出）
 void drawArriveBanner(uint32_t now) {
@@ -2209,15 +2212,15 @@ void mapFillPoly(const float *xs, const float *ys, int n, uint16_t c) {
 }
 
 // 位置图标（多出行模式动态精灵：汽车/摩托车/自行车/步行）
-void drawPlayer(float cx, float cy) {
+void drawPlayer(float cx, float cy, float pitchDeg = 90.0f) {
   float lonG = (LeanAngleMeter::available && LeanAngleMeter::calibrated) ? LeanAngleMeter::gLongitudinal : NAN;
   float leanDeg = (LeanAngleMeter::available && LeanAngleMeter::calibrated) ? LeanAngleMeter::leanAngle : NAN;
   uint8_t sid = selectPlayerSprite(navVehicleMode, speedKmh, lonG, leanDeg, hdgRate, millis());
   uint16_t *fb = gfx->getFramebuffer();
   if (fb) {
-    drawPlayerSpriteFb(fb, LCD_WIDTH, LCD_HEIGHT, cx, cy, sid);
+    drawPlayerSpriteFb(fb, LCD_WIDTH, LCD_HEIGHT, cx, cy, sid, pitchDeg);
   } else {
-    drawPlayerSpriteGfx(gfx, cx, cy, sid);
+    drawPlayerSpriteGfx(gfx, cx, cy, sid, pitchDeg);
   }
 }
 
@@ -3400,7 +3403,6 @@ void drawMapFrame() {
     else if (st == ST_RADAR) drawRadarSweep();
     else if (st == ST_COMPASS) drawHexGrid();
   }
-  if (is3d) drawBuildings3D();
   profMark(1);
   // 导航路线（带深色描边）；v3.0 车已经走过的部分变灰或不画
   // v7.6 巡航没有路线：上一次导航留下的路线、原路线、路况、红绿灯、终点都不画，道路保持原色
@@ -3427,6 +3429,8 @@ void drawMapFrame() {
       if (!dragon && styleIdx()!=ST_MINIMAL) drawRouteWeatherIcons(cx, cy, sc, cs, sn);   // 阶段一特性：沿线极端天气图标标绘
     }
   }
+  // 3D 建筑在地面路线之后绘制，使建筑立面与屋顶自然遮挡其后方的行进路线
+  if (is3d) drawBuildings3D();
   profMark(2);
   obsN = 0;                                             // v3.8 占位框从头登记
   if (dragon) {
@@ -3445,7 +3449,7 @@ void drawMapFrame() {
     if (is3d) drawDestBlip3D();
     else drawDestBlip(cx, cy, sc, cs, sn);      // v2.9 目的地标记（v7.6 巡航没有目的地）
   }
-  drawPlayer(CX, effectiveMapPy);
+  drawPlayer(CX, effectiveMapPy, is3d ? viewPitch : 90.0f);
   effectiveMapPy = savedMapPy;
   profMark(3);
   // v7.13 去除暗角/雷达边缘压暗，充分利用圆形屏幕显示空间
@@ -3492,9 +3496,8 @@ void drawMapFrame() {
   profMark(10);
   drawJunctionCrossCard(crossProgress);
   drawMapZoomSlider(t);                                 // 屏幕右侧边缘半透明缩放滑轨与加减图标
-  drawMapZoomHint(t);                                   // 缩放倍率 HUD 浮层
   drawMapPitchSlider(t);                                // 屏幕左侧边缘半透明 2D/3D 视角滑轨
-  drawMapPitchHint(t);                                  // 俯仰视角 HUD 浮层
+  drawMapHudHint(t);                                    // 缩放倍率 / 俯仰视角共用 HUD 胶囊
   drawArriveBanner(t);                                  // 到达目的地顶部卡片提示
   drawAlongPoiBanner(t);                                // 阶段一特性：沿途顺路设施卡片与加途径点改线提示
   drawNavStarButton(t);                                 // 导航/巡航态轻触空白处浮现的底部五角星按钮

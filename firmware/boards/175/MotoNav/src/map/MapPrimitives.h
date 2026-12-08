@@ -177,12 +177,12 @@ void mapFillPoly(const float *xs, const float *ys, int n, uint16_t c) {
 }
 
 // 位置图标（多出行模式动态精灵：汽车/摩托车/自行车/步行）
-void drawPlayer(float cx, float cy) {
+void drawPlayer(float cx, float cy, float pitchDeg) {
   uint8_t sid = selectPlayerSprite(navVehicleMode, speedKmh, NAN, NAN, hdgRate, millis());
   uint16_t *fb = gfx->getFramebuffer();
   if (fb) {
-    drawPlayerSpriteFb(fb, LCD_WIDTH, LCD_HEIGHT, cx, cy, sid);
+    drawPlayerSpriteFb(fb, LCD_WIDTH, LCD_HEIGHT, cx, cy, sid, pitchDeg);
   } else {
-    drawPlayerSpriteGfx(gfx, cx, cy, sid);
+    drawPlayerSpriteGfx(gfx, cx, cy, sid, pitchDeg);
   }
 }
