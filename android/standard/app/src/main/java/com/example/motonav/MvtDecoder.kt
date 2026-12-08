@@ -267,27 +267,29 @@ object MvtDecoder {
         if (isBuilding) {
             if (geomType != 3 || hide3d) return
             val rings = decodeRings(buf, gs.first, gs.second, z, tx, ty, extent, frame, closeRing = false)
-            val outer = rings.firstOrNull() ?: return
-            val hull = convexHull(outer)
-            val poly = simplifyToMaxVerts(hull, 8)
-            val nv = poly.size / 2
-            if (nv < 3 || nv > 8) return
-            ensureCcw(poly)
-            var minx = Int.MAX_VALUE; var miny = Int.MAX_VALUE
-            var maxx = Int.MIN_VALUE; var maxy = Int.MIN_VALUE
-            for (i in 0 until nv) {
-                val xi = poly[2 * i].roundToInt()
-                val yi = poly[2 * i + 1].roundToInt()
-                minx = min(minx, xi); maxx = max(maxx, xi)
-                miny = min(miny, yi); maxy = max(maxy, yi)
-            }
-            if (maxx - minx < 2 && maxy - miny < 2) return
             val hM = when {
                 heightVal > 1.0 -> heightVal.roundToInt().coerceIn(3, 250)
                 levelsVal > 0.0 -> (levelsVal * 3.2).roundToInt().coerceIn(4, 250)
                 else -> 12
             }
-            outBuildings.add(OsmBuilding(poly, hM, minx, miny, maxx, maxy))
+            for (ring in rings) {
+                if (ring.size < 6) continue
+                val hull = convexHull(ring)
+                val poly = simplifyToMaxVerts(hull, 8)
+                val nv = poly.size / 2
+                if (nv < 3 || nv > 8) continue
+                ensureCcw(poly)
+                var minx = Int.MAX_VALUE; var miny = Int.MAX_VALUE
+                var maxx = Int.MIN_VALUE; var maxy = Int.MIN_VALUE
+                for (i in 0 until nv) {
+                    val xi = poly[2 * i].roundToInt()
+                    val yi = poly[2 * i + 1].roundToInt()
+                    minx = min(minx, xi); maxx = max(maxx, xi)
+                    miny = min(miny, yi); maxy = max(maxy, yi)
+                }
+                if (maxx - minx < 2 && maxy - miny < 2) continue
+                outBuildings.add(OsmBuilding(poly, hM, minx, miny, maxx, maxy))
+            }
             return
         }
 
@@ -305,9 +307,9 @@ object MvtDecoder {
             if (geomType == 3) {
                 val rings = decodeRings(buf, gs.first, gs.second, z, tx, ty, extent, frame, closeRing = true)
                 for (ring in rings) if (ring.size >= 6) outFeatures.add(MapGeo.Feature(MapGeo.CLS_WATER, true, ring))
-            } else if (geomType == 2 && (clsStr == "river" || clsStr == "canal" || layerName == "waterway")) {
+            } else if (geomType == 2 && (clsStr == "river" || clsStr == "canal" || clsStr == "stream" || layerName == "waterway")) {
                 val lines = decodeRings(buf, gs.first, gs.second, z, tx, ty, extent, frame, closeRing = false)
-                for (line in lines) if (line.size >= 4) outFeatures.add(MapGeo.Feature(4, false, line))
+                for (line in lines) if (line.size >= 4) outFeatures.add(MapGeo.Feature(3, false, line))
             }
             return
         }
@@ -317,9 +319,14 @@ object MvtDecoder {
                 "park", "grass", "wood", "forest", "garden", "recreation_ground",
                 "meadow", "cemetery", "pitch", "farmland", "wetland", "scrub",
                 "heath", "orchard", "vineyard", "village_green", "allotments",
-                "golf_course", "nature_reserve", "playground"
+                "golf_course", "nature_reserve", "playground", "stadium",
+                "school", "university", "hospital", "botanical_garden"
             )
-            val ok = layerName == "park" || clsStr in greenClasses || subclassStr in greenClasses
+            val ok = when (layerName) {
+                "park" -> true
+                "landcover" -> clsStr !in setOf("ice", "glacier", "sand", "rock", "bare_rock")
+                else -> (clsStr in greenClasses) || (subclassStr in greenClasses)
+            }
             if (!ok) return
             val rings = decodeRings(buf, gs.first, gs.second, z, tx, ty, extent, frame, closeRing = true)
             for (ring in rings) if (ring.size >= 6) outFeatures.add(MapGeo.Feature(MapGeo.CLS_PARK, true, ring))

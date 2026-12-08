@@ -421,6 +421,11 @@ void handleText(const String &m) {
         }
       }
       themeIdx = t; navDirty = true;
+      if (t == ST_MARAUDER) {
+        MarauderMap::resetFootprints();
+        MarauderMap::onEnterTheme(millis());
+        MarauderMap::triggerRouteReveal(millis());
+      }
       if (page == 1) settingsDirty = true;
       if (page == 0 && !inNav) drawWaiting(waitSt);
       Preferences pr;

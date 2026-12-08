@@ -245,8 +245,8 @@ object MapGeo {
                 }
             }
         }
-        // 面先画（在底下），然后道路从细到粗
-        all.sortWith(compareBy<Q>({ if (it.poly) 0 else 1 }, { -it.cls }))
+        // 面先画（绿地 10 在水系 11 之下），然后道路从细到粗（5 -> 1）
+        all.sortWith(compareBy<Q>({ if (it.poly) 0 else 1 }, { if (it.poly) it.cls else -it.cls }))
         fun size(list: List<Q>) = 12 + list.sumOf { 3 + it.q.size * 2 }
         var list: List<Q> = all
         for (drop in intArrayOf(5, 4, 3)) {

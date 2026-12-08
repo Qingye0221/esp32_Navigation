@@ -222,6 +222,7 @@ void mapInit() {
   lightU = (float *)ps_malloc(sizeof(float) * LIGHT_MAX);
   tmpX = (float *)malloc(sizeof(float) * POLY_PTS);
   tmpY = (float *)malloc(sizeof(float) * POLY_PTS);
+  MarauderMap::init();
 }
 
 // 解析刚收齐的地图块，建立索引
@@ -1053,6 +1054,124 @@ void rasterViceRows(int y0, int y1, int step) {
   }
 }
 
+// 活点地图双核手绘羊皮纸光栅着色器：
+// 世界坐标绑定羊皮纸底纹 + 道路双线墨水描边 + 建筑平面图斜线排线 + 水域波浪 + 绿地树冠 + 夜间魔杖发光
+__attribute__((optimize("O3")))
+void rasterMarauderRows(int y0, int y1, int step) {
+  uint16_t *fb = RM.fb;
+  float cx = RM.cx, cy = RM.cy, sc = RM.sc, cs = RM.cs, sn = RM.sn;
+  float inv = 1.0f / sc, kpx = inv / rasMpp;
+  int32_t DU = (int32_t)(cs * kpx * 65536.0f), DV = (int32_t)(sn * kpx * 65536.0f);
+  const bool useBack = rasterBackValid && rasterBackHeader.frame == rasterFrame && !rasterViceValid;
+  const int32_t backU16 = useBack ? (int32_t)lroundf(((float)(rasX0 - rasterBackHeader.x0) / rasMpp) * 65536.0f) : 0;
+  const int32_t backV16 = useBack ? (int32_t)lroundf(((float)(rasterBackHeader.y0 - rasY0) / rasMpp) * 65536.0f) : 0;
+  const int backU = backU16 >> 16, backV = backV16 >> 16;
+  const float R = 233.0f;
+  const int8_t *ptex = MarauderMap::parchmentTex;
+  const bool night = nightOn;
+  const int lightCx = CX, lightCy = (int)lroundf(effectiveMapPy);
+  const uint8_t breath = (uint8_t)(10 + 6 * sinf(millis() * 0.0016f));
+
+  const uint16_t cPaper  = night ? MarauderMap::C_NIGHT_CENTER : MarauderMap::C_PARCHMENT;
+  const uint16_t cRoadIn = night ? MarauderMap::mix565(MarauderMap::C_NIGHT_CENTER, MarauderMap::C_INK_MID, 65) : MarauderMap::C_ROAD_FILL;
+  const uint16_t cInkDk  = night ? MarauderMap::C_INK_DARK : MarauderMap::C_INK_DARK;
+  const uint16_t cInkMd  = night ? 0x6246 : MarauderMap::C_INK_MID;
+  const uint16_t cWater  = night ? 0x7BF0 : MarauderMap::C_WATER_BASE;
+  const uint16_t cPark   = night ? 0x9C8A : MarauderMap::C_PARK_BASE;
+  const uint16_t cBldg   = night ? 0x9C69 : MarauderMap::C_BLDG_FILL;
+  const bool drawHatch   = (sc >= 0.30f);
+
+  const uint8_t *fBuf = rasterBuf;
+  const int fBW = rasBW;
+  const int fLimU = (int)rasW - 2;
+  const int fLimV = (int)rasH - 2;
+
+  for (int y = y0; y < y1; y += step) {
+    float dyc = y + 0.5f - CX;
+    if (fabsf(dyc) >= R) continue;
+    float half = sqrtf(R * R - dyc * dyc);
+    int xa = max(0, (int)(CX - half)), xb = min(LCD_WIDTH - 1, (int)(CX + half));
+    float rx = (xa + 0.5f - CX) * inv, ry = (effectiveMapPy - (y + 0.5f)) * inv;
+    float dx = rx * cs + ry * sn, dy = -rx * sn + ry * cs;
+    float u = (cx + dx - rasX0) / rasMpp, v = (rasY0 - (cy + dy)) / rasMpp;
+    int32_t U = (int32_t)(u * 65536.0f), V = (int32_t)(v * 65536.0f);
+    uint16_t *row = fb + y * LCD_WIDTH;
+
+    for (int x = xa; x <= xb; x++, U += DU, V += DV) {
+      int32_t ui = U >> 16, vi = V >> 16;
+      // 世界坐标（按源图格绑定，平移旋转时纸纹自然随动）
+      int32_t wu = ui + (rasX0 >> 1);
+      int32_t wv = vi - (rasY0 >> 1);
+      int8_t pDelta = ptex ? ptex[((wv & 127) << 7) | (wu & 127)] : 0;
+
+      uint8_t idx = 0;
+      uint8_t iL = 0, iR = 0, iU = 0, iD = 0;
+      if ((uint32_t)(ui - 1) < (uint32_t)(fLimU - 1) && (uint32_t)(vi - 1) < (uint32_t)(fLimV - 1) && fBuf) {
+        idx = rasReadFast(fBuf, fBW, ui, vi);
+        if (idx == 1 || idx >= 3) {
+          iL = rasReadFast(fBuf, fBW, ui - 1, vi);
+          iR = rasReadFast(fBuf, fBW, ui + 1, vi);
+          iU = rasReadFast(fBuf, fBW, ui, vi - 1);
+          iD = rasReadFast(fBuf, fBW, ui, vi + 1);
+        }
+      } else {
+        bool usedBack = false;
+        idx = sampleRasterIdxSafe(ui, vi, useBack, backU, backV, usedBack);
+        iL = iR = iU = iD = idx;
+      }
+
+      uint16_t col;
+      if (idx == 1) {
+        // 道路：手绘双线墨水轮廓 + 较浅暖羊皮纸路芯
+        bool edge = (iL != 1 || iR != 1 || iU != 1 || iD != 1);
+        if (edge) {
+          col = MarauderMap::applyDelta565(cInkDk, (int8_t)(pDelta >> 2));
+        } else {
+          // 道路内部微弱笔触波动，呈现古典钢笔路感
+          int32_t w1 = ((wu * 7 + wv * 13) & 63);
+          col = (w1 == 0) ? MarauderMap::mix565(cRoadIn, cInkMd, 60) : MarauderMap::applyDelta565(cRoadIn, (int8_t)(pDelta >> 1));
+        }
+      } else if (idx >= 4 && idx <= 7) {
+        // 建筑平面图：深褐轮廓 + 45度斜线排线
+        bool isOutline = (idx == 5 || idx == 7 || iL < 4 || iR < 4 || iU < 4 || iD < 4);
+        if (isOutline) {
+          col = MarauderMap::applyDelta565(cInkDk, (int8_t)(pDelta >> 2));
+        } else if (drawHatch && (((wu + wv) & 5) == 0)) {
+          col = MarauderMap::mix565(cBldg, cInkMd, 130);
+        } else {
+          col = MarauderMap::applyDelta565(cBldg, pDelta);
+        }
+      } else if (idx == 3) {
+        // 水域：次级墨水岸线 + 手绘短波浪线
+        bool shore = (iL != 3 || iR != 3 || iU != 3 || iD != 3);
+        if (shore) {
+          col = cInkMd;
+        } else {
+          int wave = ((wv & 7) == ((wu >> 2) & 1)) && ((wu & 15) < 9);
+          col = wave ? MarauderMap::mix565(cWater, cInkMd, 115) : MarauderMap::applyDelta565(cWater, (int8_t)(pDelta >> 1));
+        }
+      } else if (idx == 2) {
+        // 公园/林地：稀疏手绘微型树冠点簇
+        int gx = wu & 15, gy = wv & 15;
+        uint32_t th = MarauderMap::hash2d(wu >> 4, wv >> 4);
+        int tx = 3 + (int)(th & 7), ty = 3 + (int)((th >> 3) & 7);
+        int ddx = gx - tx, ddy = gy - ty;
+        int d2 = ddx * ddx + ddy * ddy;
+        if (d2 == 4 || d2 == 5 || (d2 == 0)) {
+          col = MarauderMap::mix565(cPark, cInkMd, 135);
+        } else {
+          col = MarauderMap::applyDelta565(cPark, pDelta);
+        }
+      } else {
+        // 基础羊皮纸街区底纸
+        col = MarauderMap::applyDelta565(cPaper, pDelta);
+      }
+
+      row[x] = MarauderMap::applyLightAtPixel(col, x, y, lightCx, lightCy, night, breath);
+    }
+  }
+}
+
 uint32_t rasMsAcc = 0;                     // v5.7 统计：底图用时
 void drawRasterMap(float cx, float cy, float sc, float cs, float sn) {
   unsigned long t0 = millis();
@@ -1083,6 +1202,8 @@ void drawRasterMap(float cx, float cy, float sc, float cs, float sn) {
   RM.cx = cx; RM.cy = cy; RM.sc = sc; RM.cs = cs; RM.sn = sn;
   if (styleIdx() != ST_DRAGON && viewPitch < 88.5f) {
     parallelRows(raster3DRows, (int)(CX - 233), (int)(CX + 233));
+  } else if (styleIdx() == ST_MARAUDER && !rasHasPal) {
+    parallelRows(rasterMarauderRows, (int)(CX - 233), (int)(CX + 233));
   } else if (styleIdx() == 1 && !rasHasPal && rasterViceValid) {
     prepareVicePalette(RM.pal);
     // 按方形像素的面积覆盖率过渡，斜边的支撑范围自然扩展到约 1.414 像素。
@@ -1120,6 +1241,7 @@ void parseRoute(const uint8_t *p, uint32_t len) {
   }
   routeN = n; routeFrame = frame;
   routeProg = -1; routeSearchAt = 0;                  // v3.0 新路线：重新找车的位置
+  MarauderMap::triggerRouteReveal(millis());
   if (routeCum) {                                     // v5.0 路程表（路况颜色用）
     routeCum[0] = 0;
     for (int i = 1; i < n; i++) {
@@ -2241,6 +2363,10 @@ void mapFillPoly(const float *xs, const float *ys, int n, uint16_t c) {
 
 // 位置图标（多出行模式动态精灵：汽车/摩托车/自行车/步行）
 void drawPlayer(float cx, float cy, float pitchDeg = 90.0f) {
+  if (styleIdx() == ST_MARAUDER) {
+    uint16_t *fb = gfx->getFramebuffer();
+    if (fb) { MarauderMap::drawCurrentWalker(fb, LCD_WIDTH, LCD_HEIGHT, cx, cy, nightOn, millis()); return; }
+  }
   float lonG = (LeanAngleMeter::available && LeanAngleMeter::calibrated) ? LeanAngleMeter::gLongitudinal : NAN;
   float leanDeg = (LeanAngleMeter::available && LeanAngleMeter::calibrated) ? LeanAngleMeter::leanAngle : NAN;
   uint8_t sid = selectPlayerSprite(navVehicleMode, speedKmh, lonG, leanDeg, hdgRate, millis());
@@ -2282,7 +2408,10 @@ void capLine(int y, int thick, uint16_t c) {
 // v2.8 带黑色描边的文字（直接浮在地图上，极简扁平抗锯齿字体）
 void printOutlined(const String &t, int x, int y, int size, uint16_t col) {
   int o = size >= 3 ? 2 : 1;
-  smoothDrawTextOutlined(smoothFontForLegacySize(size), t.c_str(), x, y, col, C_BLACK, 1, 0, o);
+  uint16_t halo = (styleIdx() == ST_MARAUDER)
+    ? (nightOn ? MarauderMap::C_NIGHT_HALO : MarauderMap::C_HALO_DAY)
+    : C_BLACK;
+  smoothDrawTextOutlined(smoothFontForLegacySize(size), t.c_str(), x, y, col, halo, 1, 0, o);
 }
 
 // 把一块区域调暗（半透明深色底），a = 保留多少原来的亮度（0~255）
@@ -2304,8 +2433,10 @@ void dimRect(int x, int y, int w, int h, int r, int keep) {
 void drawMapSpeed(bool over) {
   if (speedKmh < 0) return;
   int sx = hasCam ? CX - 44 : CX;
-  printOutlined(String(speedKmh), sx, 34, 5, over ? C_RED : TH.hud);
-  printOutlined("km/h", sx, 76, 1, over ? 0xFC10 : TH.hud);
+  uint16_t spdCol = over ? (styleIdx() == ST_MARAUDER ? MarauderMap::C_ACCENT : C_RED) : TH.hud;
+  uint16_t unitCol = over ? (styleIdx() == ST_MARAUDER ? MarauderMap::C_ACCENT : (uint16_t)0xFC10) : TH.hud;
+  printOutlined(String(speedKmh), sx, 34, 5, spdCol);
+  printOutlined("km/h", sx, 76, 1, unitCol);
   if (hasCam) {
     const int bx = CX + 56, by = 60;
     aaDisc(bx, by, 27, C_BLACK);
@@ -2339,15 +2470,17 @@ void drawTripLine(int y) {
   bool lights = tripLights > 0;
   int w = (a.length() + b.length()) * CW + GAP + (lights ? GAP + ICON + 3 + c.length() * CW : 0);
   int x = CX - w / 2;
-  dimRect(x - 10, y - 5, w + 20, 26, 12, 75);
+  bool marauder = (styleIdx() == ST_MARAUDER);
+  uint16_t textSub = marauder ? TH.hud : C_WHITE;
+  dimRect(x - 10, y - 5, w + 20, 26, 12, marauder ? 150 : 75);
   printCentered(a, x + a.length() * CW / 2, y, 2, TH.hud);
   x += a.length() * CW + GAP;
-  printCentered(b, x + b.length() * CW / 2, y, 2, C_WHITE);
+  printCentered(b, x + b.length() * CW / 2, y, 2, textSub);
   x += b.length() * CW + GAP;
   if (lights) {
     drawTrafficLight(x + ICON / 2, y + 7, 18);
     x += ICON + 3;
-    printCentered(c, x + c.length() * CW / 2, y, 2, C_WHITE);
+    printCentered(c, x + c.length() * CW / 2, y, 2, textSub);
   }
 }
 
@@ -2630,22 +2763,25 @@ void drawMapLights(float cx, float cy, float sc, float cs, float sn) {
 
 // 转向箭头 + 距离（浮在底部）；离路口 150 米内变大，车道放在半透明深色底上
 void drawMapBadge() {
+  bool marauder = (styleIdx() == ST_MARAUDER);
   if (cruiseOn) {                                      // v4.8 巡航：底部只写个“巡航”标记
-    printOutlined("CRUISE", CX, 392, 2, C_CYAN);
+    printOutlined("CRUISE", CX, 392, 2, marauder ? TH.hud : C_CYAN);
     return;
   }
   bool isS = navDir == "S";
   bool far = !isS && navDist > STAGE_FAR_M;           // v2.4 远处：先显示直行
   bool nearJ = !isS && navDist <= MAP_NEAR_M;
   bool veryNear = !isS && navDist <= STAGE_NEAR_M;
-  uint16_t col = veryNear ? C_ORANGE : C_WHITE;
+  uint16_t baseCol = marauder ? TH.hud : C_WHITE;
+  uint16_t nearCol = marauder ? (nightOn ? MarauderMap::C_NIGHT_ACCENT : MarauderMap::C_ACCENT) : C_ORANGE;
+  uint16_t col = veryNear ? nearCol : baseCol;
   String dt = distText(navDist);
   iconHalo = true;
   if (!nearJ) {
     int up = tripOn ? 24 : 0;                          // v3.1 有行程信息时整体上移，下面留一行
-    drawBigIconAt((isS || far) ? String("S") : navDir, C_WHITE, 395 - up, 1.0f, CX - 48, 368 - up, 418 - up, 60);
+    drawBigIconAt((isS || far) ? String("S") : navDir, baseCol, 395 - up, 1.0f, CX - 48, 368 - up, 418 - up, 60);
     int sz = dt.length() <= 4 ? 4 : 3;
-    printOutlined(dt, CX + 46, (sz == 4 ? 378 : 382) - up, sz, C_WHITE);
+    printOutlined(dt, CX + 46, (sz == 4 ? 378 : 382) - up, sz, baseCol);
     if (tripOn) drawTripLine(404);
   } else {
     const int top = 344;                               // v3.3 车道移到了上面，底部只放箭头和距离
@@ -2727,6 +2863,13 @@ void radarVignette(float r0, float r1, int maxDark) {
 
 // 北向标记：雷达边缘的黑底白色 “N”，位置随车头方向转动
 void drawNorth(float hdgDeg) {
+  if (styleIdx() == ST_MARAUDER) {
+    float a = hdgDeg * PI / 180;
+    float nx = CX - sinf(a) * 194, ny = CX - cosf(a) * 194;
+    obsAdd(nx - 16, ny - 16, nx + 16, ny + 16);
+    MarauderMap::drawCompassNorth(gfx, CX, hdgDeg, nightOn);
+    return;
+  }
   float a = hdgDeg * PI / 180;
   float nx = CX - sinf(a) * 196, ny = CX - cosf(a) * 196;
   obsAdd(nx - 14, ny - 14, nx + 14, ny + 14);                          // v3.8
@@ -2752,6 +2895,11 @@ void drawDestBlip(float cx, float cy, float sc, float cs, float sn) {
     obsAdd(px - 21, py - 21, px + 21, py + 21); return;
   }
   if (styleIdx() == ST_COMPASS) { drawCompassBlip(px, py, outside); obsAdd(px - 14, py - 14, px + 14, py + 14); return; }
+  if (styleIdx() == ST_MARAUDER) {
+    MarauderMap::drawDestSeal(gfx, px, py, outside, atan2f(ey, ex), nightOn);
+    obsAdd(px - 15, py - 15, px + 15, py + 15);
+    return;
+  }
   aaDisc(px, py, outside ? 9 : 11, C_BLACK);
   aaDisc(px, py, outside ? 7 : 9, TH.blip);
   obsAdd(px - 12, py - 12, px + 12, py + 12);                         // v3.8
@@ -2915,7 +3063,7 @@ static inline float ringAngle(float dx, float dy) {
 }
 
 // 外圈参数
-struct { uint16_t *fb; bool track; float prog; float ph; uint16_t pcol; bool over; float trip; uint16_t alertCol; uint8_t alertAlpha; } RP;   // trip：最外环总进度；prog：内侧路口倒计时；alert：边缘渐变闪烁提示
+struct { uint16_t *fb; bool track; float prog; float ph; uint16_t pcol; bool over; float trip; uint16_t alertCol; uint8_t alertAlpha; uint16_t trackCol, tripDoneCol, tripLeftCol; } RP;   // trip：最外环总进度；prog：内侧路口倒计时；alert：边缘渐变闪烁提示
 static inline float bandCov(float r, float rIn, float rOut) {
   float a = fminf(r - rIn + 0.5f, rOut - r + 0.5f);
   return a <= 0 ? 0 : (a >= 1 ? 1 : a);
@@ -2998,7 +3146,7 @@ static inline void ringPixel(uint16_t *px, int ix, long iy2, int iy) {
     bool right = ix >= 0;
     bool before = (ix * tripUy - iy * tripUx) >= 0;
     bool done = RP.trip >= 0.9999f ? true : RP.trip <= 0.0001f ? false : (RP.trip <= 0.5f ? (right && before) : (right || before));
-    *px = done ? TRIP_DONE_C : TRIP_LEFT_C;
+    *px = done ? RP.tripDoneCol : RP.tripLeftCol;
     return;
   }
 
@@ -3007,7 +3155,7 @@ static inline void ringPixel(uint16_t *px, int ix, long iy2, int iy) {
     bool right = ix >= 0;
     bool before = (ix * ringUy - iy * ringUx) >= 0;
     bool done = RP.prog >= 0.9999f ? true : RP.prog <= 0.0001f ? false : (RP.prog <= 0.5f ? (right && before) : (right || before));
-    *px = done ? C_TRACK : RP.pcol;
+    *px = done ? RP.trackCol : RP.pcol;
     return;
   }
 
@@ -3026,7 +3174,7 @@ static inline void ringPixel(uint16_t *px, int ix, long iy2, int iy) {
     bool right = ix >= 0;
     bool before = (ix * ringUy - iy * ringUx) >= 0;
     bool done = RP.prog >= 0.9999f ? true : RP.prog <= 0.0001f ? false : (RP.prog <= 0.5f ? (right && before) : (right || before));
-    uint16_t rc = done ? C_TRACK : RP.pcol;
+    uint16_t rc = done ? RP.trackCol : RP.pcol;
     c = aTurn >= 64 ? rc : blendF(c, rc, aTurn * 4);
   }
 
@@ -3035,7 +3183,7 @@ static inline void ringPixel(uint16_t *px, int ix, long iy2, int iy) {
     bool right = ix >= 0;
     bool before = (ix * tripUy - iy * tripUx) >= 0;
     bool done = RP.trip >= 0.9999f ? true : RP.trip <= 0.0001f ? false : (RP.trip <= 0.5f ? (right && before) : (right || before));
-    uint16_t tc = done ? TRIP_DONE_C : TRIP_LEFT_C;
+    uint16_t tc = done ? RP.tripDoneCol : RP.tripLeftCol;
     c = blendF(c, tc, aTrip * 4);
   }
   *px = c;
@@ -3063,7 +3211,12 @@ void ringRows(int y0, int y1, int step) {
 void drawRingLayer(bool track, float prog, int thick, uint16_t pcol, uint16_t alertCol, uint8_t alertAlpha, float trip) {
   RP.fb = gfx->getFramebuffer();
   if (!RP.fb) return;
-  RP.track = track; RP.prog = prog > 1 ? 1 : prog; RP.ph = thick / 2.0f; RP.pcol = pcol;
+  bool marauder = (styleIdx() == ST_MARAUDER);
+  RP.track = track; RP.prog = prog > 1 ? 1 : prog; RP.ph = thick / 2.0f;
+  RP.pcol = marauder ? (nightOn ? MarauderMap::C_NIGHT_ACCENT : MarauderMap::C_ACCENT) : pcol;
+  RP.trackCol = marauder ? (nightOn ? MarauderMap::C_NIGHT_EDGE : MarauderMap::C_INK_DARK) : C_TRACK;
+  RP.tripDoneCol = marauder ? (nightOn ? 0x3903 : MarauderMap::C_INK_LIGHT) : TRIP_DONE_C;
+  RP.tripLeftCol = marauder ? (nightOn ? MarauderMap::C_NIGHT_GLOW : MarauderMap::C_GOLD) : TRIP_LEFT_C;
   RP.alertCol = alertCol; RP.alertAlpha = alertAlpha;
   RP.trip = trip; tripUx = sinf(trip * 2 * PI); tripUy = -cosf(trip * 2 * PI);
   if (!ringTablesInit()) {                             // 内存不够：退回老办法
@@ -3401,7 +3554,7 @@ void drawMapFrame() {
   } else if (is3d && vecOK) {
     drawVectorMap3D(cx, cy, sc, cs, sn);   // 第二阶段：3D 纯矢量底图渲染
   } else {
-    gfx->fillScreen(C_BLOCK);
+    gfx->fillScreen(styleIdx() == ST_MARAUDER && nightOn ? MarauderMap::C_NIGHT_CENTER : C_BLOCK);
   }
   profMark(0);
   // 地图块里的要素（文件里已按：水面、绿地、细路 → 粗路 排好序）
@@ -3409,6 +3562,7 @@ void drawMapFrame() {
   const float roadW[6] = {0, 15, 12, 10, 7, 5};
   const bool dropRamp = (sc < 0.25f) || mapZoomActive;
   const bool dropMinor = (sc < 0.15f) || mapZoomActive;
+  const bool marauderVec = (styleIdx() == ST_MARAUDER);
   for (int i = 0; i < ((dragon || useRaster || is3d) ? 0 : mapFeatN); i++) {
     const int16_t *bx = featBox + 4 * i;
     if (bx[2] < lx - viewR || bx[0] > lx + viewR || bx[3] < ly - viewR || bx[1] > ly + viewR) continue;
@@ -3434,9 +3588,15 @@ void drawMapFrame() {
     } else {
       int c = cls & 0x7F;
       if (c < 1 || c > 5) c = 5;
-      uint16_t rc = (styleIdx() == ST_MINIMAL && c <= 2)
-        ? (nightOn ? C_MINIMAL_MAJOR_NIGHT : C_MINIMAL_MAJOR_DAY) : C_ROADM;
-      mapPolyline(tmpX, tmpY, np, fmaxf(2.0f, roadW[c] * wk), rc, false);
+      if (marauderVec) {
+        float w = fmaxf(2.4f, roadW[c] * wk);
+        mapPolyline(tmpX, tmpY, np, w + 2.2f, MarauderMap::C_INK_DARK, false);
+        mapPolyline(tmpX, tmpY, np, fmaxf(1.2f, w - 1.4f), MarauderMap::C_ROAD_FILL, false);
+      } else {
+        uint16_t rc = (styleIdx() == ST_MINIMAL && c <= 2)
+          ? (nightOn ? C_MINIMAL_MAJOR_NIGHT : C_MINIMAL_MAJOR_DAY) : C_ROADM;
+        mapPolyline(tmpX, tmpY, np, fmaxf(2.0f, roadW[c] * wk), rc, false);
+      }
     }
   }
   {                                                     // v6.1 风格特效（画在路线下面）
@@ -3453,28 +3613,42 @@ void drawMapFrame() {
     if (is3d) drawGhost3D(fmaxf(3, 5 * wk));
     else drawGhost(cx, cy, sc, cs, sn, viewR, fmaxf(3, 5 * wk));   // v4.4 原路线（导入的分享路线）
   }
+  const bool marauder = (styleIdx() == ST_MARAUDER);
   if (!cruiseOn && routeN > 1 && routeFrame == posFrame) {
     updateRouteProgress(cx, cy);
     float split = routeProg >= 0 ? routeProg : 0;
     float w0 = fmaxf(6, 13 * wk), w1 = fmaxf(4, 9 * wk);
+    float routeEnd = (float)(routeN - 1);
+    if (marauder) {
+      float frac = MarauderMap::routeRevealFrac(t);
+      if (frac < 1.0f) {
+        routeEnd = split + (routeEnd - split) * frac;
+        navDirty = true;
+      }
+    }
     if (is3d) {
       if (split > 0 && trailMode == 1)
         drawRouteRange3D(0, split, w0 * 0.8f, w1 * 0.75f, TH.done2, TH.done);
-      drawRouteRange3D(split, (float)(routeN - 1), w0, w1, C_ROUTE2, C_ROUTE);
-      if (curveOn && routeCurv) drawRouteCurved3D(split, (float)(routeN - 1), w1);
-      drawTraffic3D(w0, w1, split);
+      drawRouteRange3D(split, routeEnd, w0, w1, C_ROUTE2, C_ROUTE);
+      if (!marauder && curveOn && routeCurv) drawRouteCurved3D(split, routeEnd, w1);
+      if (!marauder) drawTraffic3D(w0, w1, split);
     } else {
       if (split > 0 && trailMode == 1)
         drawRouteRange(0, split, cx, cy, sc, cs, sn, viewR, w0 * 0.8f, w1 * 0.75f, TH.done2, TH.done);
-      drawRouteRange(split, (float)(routeN - 1), cx, cy, sc, cs, sn, viewR, w0, w1, C_ROUTE2, C_ROUTE);
-      if (!dragon && styleIdx()!=ST_MINIMAL && curveOn && routeCurv) drawRouteCurved(split, (float)(routeN - 1), cx, cy, sc, cs, sn, viewR, w1);   // v6.1
-      if (!dragon && styleIdx()!=ST_MINIMAL) drawTraffic(cx, cy, sc, cs, sn, viewR, w0, w1, split);                       // v5.0 路况颜色
-      if (!dragon && styleIdx()!=ST_MINIMAL) drawRouteWeatherIcons(cx, cy, sc, cs, sn);   // 阶段一特性：沿线极端天气图标标绘
+      drawRouteRange(split, routeEnd, cx, cy, sc, cs, sn, viewR, w0, w1, C_ROUTE2, C_ROUTE);
+      if (!dragon && !marauder && styleIdx()!=ST_MINIMAL && curveOn && routeCurv) drawRouteCurved(split, (float)(routeN - 1), cx, cy, sc, cs, sn, viewR, w1);   // v6.1
+      if (!dragon && !marauder && styleIdx()!=ST_MINIMAL) drawTraffic(cx, cy, sc, cs, sn, viewR, w0, w1, split);                       // v5.0 路况颜色
+      if (!dragon && !marauder && styleIdx()!=ST_MINIMAL) drawRouteWeatherIcons(cx, cy, sc, cs, sn);   // 阶段一特性：沿线极端天气图标标绘
     }
   }
   // 3D 建筑在地面路线之后绘制，使建筑立面与屋顶自然遮挡其后方的行进路线
   if (is3d) drawBuildings3D();
   profMark(2);
+  if (marauder) {
+    MarauderMap::updateFootprints(cx, cy, viewHdg, posKmh, sc, posFrame, gpsWeak, t, posAt);
+    MarauderMap::drawFootprints(gfx->getFramebuffer(), LCD_WIDTH, LCD_HEIGHT, cx, cy, sc, cs, sn, viewHdg, effectiveMapPy, nightOn, t);
+    if (MarauderMap::hasActiveFootprints()) navDirty = true;
+  }
   obsN = 0;                                             // v3.8 占位框从头登记
   if (dragon) {
     bool hudCam = hasCam; hasCam = false; // This style hides the camera badge.
@@ -3546,6 +3720,10 @@ void drawMapFrame() {
   drawNavStarButton(t);                                 // 导航/巡航态轻触空白处浮现的底部五角星按钮
   if (destSheetOpen) drawDestinationsSheet();           // 收藏地点与沿途快捷服务抽屉
   if (routePickerOpen) drawRoutePickerSheet();          // 圆屏独立选路浮层
+  if (marauder && MarauderMap::themeEnterAt) {
+    MarauderMap::drawScrollTransition(gfx->getFramebuffer(), LCD_WIDTH, LCD_HEIGHT, nightOn, t);
+    if (MarauderMap::themeEnterAt) navDirty = true;
+  }
   // v2.9 小地图里不画顶部的蓝牙小圆点（会和 N 标记重叠；能收到地图就说明连着）
   needFlush = true;
   mapFrames++;

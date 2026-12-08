@@ -185,12 +185,12 @@ static const uint8_t brightnessLevels[] = {64, 128, 192, 255};
 static const char* const brightnessLabels[] = {"25%", "50%", "75%", "100%"};
 static int brightnessIdx = 2; // 默认 75% (192)
 
-// 2. 地图主题样式（与 App 严格一致的 4 款核心主题）
-// 1: 罪恶都市(默认), 0: 原版, 5: 极简黑白, 11: 龙珠雷达
-#define SUPPORTED_THEME_N 4
-static const int supportedThemes[SUPPORTED_THEME_N] = {1, 0, 5, 11};
-static const char* const supportedThemeLabelsEn[SUPPORTED_THEME_N] = {"VICE CITY", "CLASSIC", "MINIMAL", "DRAGON"};
-static const char* const supportedThemeLabelsZh[SUPPORTED_THEME_N] = {"罪恶都市", "经典原版", "极简黑白", "龙珠雷达"};
+// 2. 地图主题样式（与 App 严格一致的 5 款核心主题）
+// 1: 罪恶都市(默认), 0: 原版, 5: 极简黑白, 11: 龙珠雷达, 12: 活点地图
+#define SUPPORTED_THEME_N 5
+static const int supportedThemes[SUPPORTED_THEME_N] = {1, 0, 5, 11, 12};
+static const char* const supportedThemeLabelsEn[SUPPORTED_THEME_N] = {"VICE CITY", "CLASSIC", "MINIMAL", "DRAGON", "MARAUDER"};
+static const char* const supportedThemeLabelsZh[SUPPORTED_THEME_N] = {"罪恶都市", "经典原版", "极简黑白", "龙珠雷达", "活点地图"};
 extern int themeIdx;
 
 // 3. 屏幕重力旋转随动状态
@@ -582,6 +582,11 @@ void settingsPageTap(int x, int y) {
       }
       curPos = (curPos + 1) % SUPPORTED_THEME_N;
       themeIdx = supportedThemes[curPos];
+      if (themeIdx == ST_MARAUDER) {
+        MarauderMap::resetFootprints();
+        MarauderMap::onEnterTheme(millis());
+        MarauderMap::triggerRouteReveal(millis());
+      }
 
       Preferences pr;
       if (pr.begin("motonav", false)) {

@@ -263,6 +263,54 @@ static void drawMinimalSettlement(unsigned long t) {
   }
 }
 
+// 3b. 活点地图专属结算：古老羊皮纸 + 古典暗红蜡封印章
+static void drawMarauderSettlement(unsigned long t) {
+  uint16_t bgCol   = nightOn ? MarauderMap::C_NIGHT_EDGE : MarauderMap::C_PARCHMENT;
+  uint16_t inkMain = nightOn ? MarauderMap::C_NIGHT_TEXT : MarauderMap::C_INK_DARK;
+  uint16_t inkSub  = nightOn ? MarauderMap::C_INK_LIGHT  : MarauderMap::C_INK_MID;
+  uint16_t waxCol  = nightOn ? MarauderMap::C_NIGHT_ACCENT : MarauderMap::C_ACCENT;
+  uint16_t goldCol = nightOn ? MarauderMap::C_NIGHT_GLOW : MarauderMap::C_GOLD;
+  uint16_t cardBg  = nightOn ? 0x2924 : 0xD5B1;
+
+  gfx->fillScreen(bgCol);
+  if (nightOn) {
+    // 夜间魔杖中心暖光晕
+    for (int r = 175; r >= 24; r -= 25) {
+      uint16_t ringC = MarauderMap::mix565(MarauderMap::C_NIGHT_EDGE, MarauderMap::C_NIGHT_CENTER, (uint32_t)((185 - r) * 255 / 175));
+      gfx->fillCircle(CX, CX - 20, r, ringC);
+    }
+  }
+  gfx->drawCircle(CX, CX, 212, inkSub);
+  gfx->drawCircle(CX, CX, 206, inkMain);
+
+  // 古典暗红蜡封印章（顶部中心）
+  float pulse = 0.5f + 0.5f * sinf(t * 0.005f);
+  aaDisc((float)CX, 122.0f, 38.0f + pulse * 2.5f, inkMain);
+  aaDisc((float)CX, 122.0f, 34.0f, waxCol);
+  gfx->drawCircle(CX, 122, 27, goldCol);
+  gfx->drawLine(CX - 13, 122, CX + 13, 122, goldCol);
+  gfx->drawLine(CX, 109, CX, 135, goldCol);
+  drawAaString((float)CX, 122.0f, "M", 1.8f, 1.0f, 12.0f, goldCol, true);
+
+  if (isChineseLang) {
+    drawTextUTF8Center(CX, 198, "活点使命已达成", inkMain);
+    drawTextUTF8Center(CX, 224, "恶作剧完毕 · 行程封存", inkSub);
+  } else {
+    drawAaString((float)CX, 194.0f, "MISCHIEF MANAGED", 1.7f, 1.0f, 11.5f, inkMain, true);
+    drawAaString((float)CX, 220.0f, "JOURNEY ARCHIVED", 1.25f, 0.8f, 8.8f, inkSub, true);
+  }
+
+  drawTripStatCards(264, cardBg, inkMain, inkSub, waxCol);
+
+  float exitBlink = 0.5f + 0.5f * sinf(t * 0.006f);
+  uint16_t tipCol = blend565(inkSub, inkMain, (int)(exitBlink * 200));
+  if (isChineseLang) {
+    drawTextUTF8Center(CX, 388, "轻触屏幕合上地图", tipCol);
+  } else {
+    drawAaString((float)CX, 382.0f, "TAP TO CLOSE MAP", 1.25f, 0.8f, 8.8f, tipCol, true);
+  }
+}
+
 // 4. 途经点到达非打扰 HUD 悬浮胶囊 (Waypoint Banner)
 static void drawWaypointHud(unsigned long t) {
   const int hudW = 240;
@@ -300,6 +348,8 @@ void drawArriveFx(unsigned long t) {
   int st = styleIdx();
   if (st == ST_DRAGON) {
     drawDragonRadarSettlement(t);
+  } else if (st == ST_MARAUDER) {
+    drawMarauderSettlement(t);
   } else if (st == ST_VICE || st == ST_NEON) {
     drawViceCitySettlement(t);
   } else {

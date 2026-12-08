@@ -511,8 +511,10 @@ void drawBuildings3D() {
     float my = bld3dOy + 0.5f * (it.miny + it.maxy);
     float rx, ry;
     cam3d.worldToCam(mx, my, rx, ry);
-    // 用建筑包围半径做视锥与近/远平面剔除，避免整栋楼在刚靠近车辆时凭空消失
+    // 用建筑包围半径做视锥与近/远平面剔除 + 车辆前景视角避让（防止楼块盖在车标和前景底部）
     float br = 0.5f * ((float)(it.maxx - it.minx) + (float)(it.maxy - it.miny));
+    if (ry + br < 10.0f) continue;                              // 完全在车后方：避免底部前景遮挡
+    if (fabsf(rx) < br + 16.0f && ry < br + 22.0f) continue;    // 覆盖车标及正前方起步走廊：视角避让
     float D = (ry + camBack) * cosP + camH * sinP;
     if (D + br * cosP < nearZ || D - br > maxViewD) continue;
     if (fabsf(rx) - br > maxLatR) continue;
@@ -652,7 +654,8 @@ void drawBuildings3D() {
 
 // ================= 3D 透视路线与地标绘制 =================
 static inline void drawSeg3D(float wx0, float wy0, float wx1, float wy1,
-                             float wBase, uint16_t col, bool capStart, bool capEnd) {
+                             float wBase, uint16_t col, bool capStart, bool capEnd,
+                             float overlapPx = 0.0f) {
   float sx0, sy0, s0, sx1, sy1, s1;
   if (!cam3d.clipAndProjectWorldSeg(wx0, wy0, wx1, wy1, sx0, sy0, s0, sx1, sy1, s1)) return;
   if ((sx0 < -20 && sx1 < -20) || (sx0 > LCD_WIDTH + 20 && sx1 > LCD_WIDTH + 20)) return;
@@ -669,9 +672,12 @@ static inline void drawSeg3D(float wx0, float wy0, float wx1, float wy1,
     if (capStart || capEnd) aaDisc(sx0, sy0, r0, col);
     return;
   }
-  float nx = -dy / len, ny = dx / len;
-  float qx[4] = {sx0 + nx * r0, sx1 + nx * r1, sx1 - nx * r1, sx0 - nx * r0};
-  float qy[4] = {sy0 + ny * r0, sy1 + ny * r1, sy1 - ny * r1, sy0 - ny * r0};
+  float ux = dx / len, uy = dy / len;
+  float nx = -uy, ny = ux;
+  float ax0 = sx0 - ux * overlapPx, ay0 = sy0 - uy * overlapPx;
+  float ax1 = sx1 + ux * overlapPx, ay1 = sy1 + uy * overlapPx;
+  float qx[4] = {ax0 + nx * r0, ax1 + nx * r1, ax1 - nx * r1, ax0 - nx * r0};
+  float qy[4] = {ay0 + ny * r0, ay1 + ny * r1, ay1 - ny * r1, ay0 - ny * r0};
   viceAAQuad(qx, qy, col);
   if (capStart) aaDisc(sx0, sy0, r0, col);
   if (capEnd)   aaDisc(sx1, sy1, r1, col);
@@ -1032,12 +1038,20 @@ void drawVectorMap3D(float cx, float cy, float sc, float cs, float sn) {
       float w = fmaxf(2.0f, roadW[c] * wk);
       float wx0 = (float)(mapOx + rd16(pp));
       float wy0 = (float)(mapOy + rd16(pp + 2));
+      float prevUx = 0.0f, prevUy = 0.0f;
+      bool hasPrevDir = false;
       for (int k = 1; k < np; k++) {
         float wx1 = (float)(mapOx + rd16(pp + 4 * k));
         float wy1 = (float)(mapOy + rd16(pp + 4 * k + 2));
         float dx = wx1 - wx0, dy = wy1 - wy0;
-        if (k + 1 < np && (dx * dx + dy * dy) * sc * sc < 2.0f) continue;
-        drawSeg3D(wx0, wy0, wx1, wy1, w, rc, false, false);
+        float d2 = dx * dx + dy * dy;
+        if (k + 1 < np && d2 * sc * sc < 2.5f) continue;
+        float len = sqrtf(d2);
+        if (len < 0.1f) continue;
+        float ux = dx / len, uy = dy / len;
+        bool needCornerCap = hasPrevDir && ((prevUx * ux + prevUy * uy) < 0.96f);
+        drawSeg3D(wx0, wy0, wx1, wy1, w, rc, needCornerCap, false, 0.75f);
+        prevUx = ux; prevUy = uy; hasPrevDir = true;
         wx0 = wx1; wy0 = wy1;
       }
     }

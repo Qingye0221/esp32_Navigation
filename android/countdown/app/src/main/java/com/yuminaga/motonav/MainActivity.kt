@@ -976,6 +976,7 @@ class MainActivity : AppCompatActivity() {
             1 -> R.drawable.theme_1
             5 -> R.drawable.theme_5
             MapFeeder.THEME_DRAGON -> R.drawable.theme_11
+            MapFeeder.THEME_MARAUDER -> R.drawable.theme_12
             else -> {
                 val pkgId = resources.getIdentifier("theme_$t", "drawable", "com.yuminaga.motonav")
                 if (pkgId != 0) pkgId else resources.getIdentifier("theme_$t", "drawable", packageName)

@@ -274,6 +274,7 @@
 #include <miniz.h>            // 罪恶都市轮廓：仅接收地图时解压
 #include "BootAnimation.h"
 #include "DragonRadar.h"
+#include "MarauderMap.h"
 #include "TurnRingMotion.h"
 #include "TrafficLightLab.h"
 TurnRingMotion turnRingMotion;

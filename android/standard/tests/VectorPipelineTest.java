@@ -162,6 +162,24 @@ public final class VectorPipelineTest {
         int featCount = u16(plain, 10);
         check(featCount >= 2, "RasterVectorizer produced water polygon + road skeletons: " + featCount);
 
-        System.out.println("PASS: " + checks + " checks; source isolation, MVT decode + height BLD3D, RasterVectorizer + ZCHK");
+        // 4. 面排序验证：CLS_PARK(10) 必须先于 CLS_WATER(11) 绘制，避免绿地遮盖水系
+        java.util.List<MapGeo.Feature> orderFeats = java.util.Arrays.asList(
+            new MapGeo.Feature(MapGeo.CLS_WATER, true, new double[]{0, 0, 20, 0, 20, 20}),
+            new MapGeo.Feature(MapGeo.CLS_PARK, true, new double[]{0, 0, 50, 0, 50, 50})
+        );
+        byte[] ordered = MapGeo.INSTANCE.encodeChunk(12, 0.0, 0.0, 100.0, orderFeats, 190000, 7000);
+        check(u16(ordered, 10) == 2, "Encoded 2 polygons");
+        int firstCls = ordered[12] & 0x7F;
+        int firstNp = u16(ordered, 13);
+        int secondCls = ordered[15 + firstNp * 4] & 0x7F;
+        check(firstCls == MapGeo.CLS_PARK && secondCls == MapGeo.CLS_WATER,
+            "Polygon draw order: park(10) before water(11)");
+
+        // 5. OSRM maneuver 映射验证
+        check("左转".equals(OsmRoutingClient.INSTANCE.mapManeuverAction("turn", "left")), "OSRM left");
+        check("掉头".equals(OsmRoutingClient.INSTANCE.mapManeuverAction("turn", "uturn")), "OSRM uturn");
+        check("到达目的地".equals(OsmRoutingClient.INSTANCE.mapManeuverAction("arrive", "")), "OSRM arrive");
+
+        System.out.println("PASS: " + checks + " checks; source isolation, MVT decode + height BLD3D, RasterVectorizer + ZCHK, poly order & OSRM");
     }
 }

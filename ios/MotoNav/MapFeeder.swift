@@ -84,7 +84,7 @@ final class MapFeeder: ObservableObject {
     private var chunkBuildingsComplete = false
     private var confirmedCenter: (x: Double, y: Double)?
     private var lastCoverageTrace = Date.distantPast
-    private var buildingMode: Bool { Settings.shared.theme == 1 && Settings.shared.mapSource == Self.SRC_AMAP && Settings.shared.buildings && BleLink.shared.buildingsSupported }
+    private var buildingMode: Bool { (Settings.shared.theme == 1 || Settings.shared.theme == 12) && Settings.shared.mapSource == Self.SRC_AMAP && Settings.shared.buildings && BleLink.shared.buildingsSupported }
 
 
     private var enabled: Bool { Settings.shared.mapOn }

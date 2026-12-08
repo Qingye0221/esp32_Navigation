@@ -1,6 +1,11 @@
 package com.example.motonav
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -30,6 +35,10 @@ object WebMotorGuide {
     @Volatile var bearing = 0f; private set
     private var tracker: MotorTrack? = null
     private var location: AMapLocationClient? = null
+    private var osmMode = false
+    private var osmProfile = 0
+    private var sysLoc: LocationManager? = null
+    private var sysListener: LocationListener? = null
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private var generation = 0
@@ -53,8 +62,80 @@ object WebMotorGuide {
     private var progress = 0.0
     private var viaProgress: List<Double> = emptyList()
 
+    fun startOsm(context: Context, chosen: WebMotorRoute, travelMode: Int, emulate: Boolean) {
+        stop(false)
+        osmMode = true
+        osmProfile = travelMode
+        NaviBridge.prepareWebMotorNavigation()
+        generation++
+        route = chosen; tracker = chosen.tracker(); active = true; arrived = false
+        simulation = emulate; paused = false; simProgress = 0.0; lastSimAt = 0
+        lat = Double.NaN; lng = Double.NaN; hasFix = false; progress = 0.0
+        speed = 0; tripM = 0.0; tripMax = 0; lastLat = Double.NaN; lastLng = Double.NaN
+        startedAt = SystemClock.elapsedRealtime(); lastFixAt = startedAt; lastFixStamp = 0L
+        remaining = chosen.distance; remainingS = chosen.seconds
+        instruction = "等待定位"; status = if (emulate) "OSM 模拟导航" else "正在获取系统 GPS 定位…"
+        routeSent = ""; roadSent = ""; footerSent = ""; lastVoice = ""; lastRetryAt = -30_000L
+        requestInFlight = false; rerouting = false
+        viaProgress = chosen.request.vias.map { tracker!!.nearestProgress(it.lat, it.lng) }
+        MapFeeder.onNaviStart(); MapFeeder.setGhost(null)
+        BleLink.send("#z,0"); BleLink.send("#j"); BleLink.send("#k"); BleLink.send("#g"); BleLink.send("#c")
+        BleLink.send("#y,0"); BleLink.send("#x,0")
+        PlayerIconAnimator.reset()
+        val pMode = when (travelMode) {
+            1 -> PlayerIconAnimator.MODE_BIKE
+            3 -> PlayerIconAnimator.MODE_WALK
+            2 -> PlayerIconAnimator.MODE_MOTO
+            else -> PlayerIconAnimator.MODE_CAR
+        }
+        BleLink.send("#M,$pMode")
+        RideRecorder.start("OSM导航", chosen.request.end.name, emulate)
+        NaviVoice.load(context)
+        NaviVoice.muted = context.getSharedPreferences("motonav", 0).getBoolean("nav_muted", false)
+        if (!emulate) {
+            val epoch = generation
+            startSystemGps(context.applicationContext, epoch)
+        }
+        main.post(tick)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startSystemGps(appCtx: Context, epoch: Int) {
+        val lm = appCtx.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
+        sysLoc = lm
+        val listener = object : LocationListener {
+            override fun onLocationChanged(loc: Location) {
+                main.post {
+                    if (!active || generation != epoch) return@post
+                    val t = if (loc.time > 0) loc.time else System.currentTimeMillis()
+                    if (t <= lastFixStamp) return@post
+                    lastFixStamp = t
+                    val gcj = MapGeo.wgsToGcj(loc.latitude, loc.longitude)
+                    val acc = if (loc.hasAccuracy()) loc.accuracy.toDouble() else 15.0
+                    val spd = if (loc.hasSpeed()) loc.speed.toDouble() else 0.0
+                    val brg = if (loc.hasBearing()) loc.bearing else bearing
+                    offer(gcj[0], gcj[1], acc, spd, brg, t)
+                }
+            }
+            @Deprecated("Deprecated in Java")
+            override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+            override fun onProviderEnabled(provider: String) {}
+            override fun onProviderDisabled(provider: String) {}
+        }
+        sysListener = listener
+        runCatching {
+            if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 1f, listener, Looper.getMainLooper())
+            }
+            if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 2000L, 5f, listener, Looper.getMainLooper())
+            }
+        }
+    }
+
     fun start(context: Context, chosen: WebMotorRoute, emulate: Boolean) {
         stop(false)
+        osmMode = false
         NaviBridge.prepareWebMotorNavigation()
         generation++
         route = chosen; tracker = chosen.tracker(); active = true; arrived = false
@@ -196,7 +277,13 @@ object WebMotorGuide {
         status="正在重新规划摩托车路线…"; BleLink.send("#y,1")
         if (!NaviVoice.muted) NaviVoice.speak("已偏离路线，重新规划摩托车路线")
         worker.execute {
-            val result=runCatching { WebMotorRoutes.load(request).first() }
+            val result=runCatching {
+                if (osmMode) {
+                    OsmRoutingClient.route(lat, lng, old.request.end.lat, old.request.end.lng, old.request.end.name, osmProfile).first()
+                } else {
+                    WebMotorRoutes.load(request).first()
+                }
+            }
             main.post {
                 if (!active || epoch!=generation) return@post
                 requestInFlight=false
@@ -219,6 +306,7 @@ object WebMotorGuide {
         arrived=true; active=false; remaining=0; turnMeters=0; status="已到达目的地"
         instruction="已到达目的地"; direction="A"
         location?.stopLocation(); location?.onDestroy(); location=null
+        sysListener?.let { l -> runCatching { sysLoc?.removeUpdates(l) } }; sysListener = null; sysLoc = null
         main.removeCallbacks(tick); RideRecorder.stop()
         BleLink.send("#y,0"); BleLink.send("#x,0")
         val minutes=((SystemClock.elapsedRealtime()-startedAt)/60000).toInt()
@@ -232,6 +320,8 @@ object WebMotorGuide {
         generation++; active=false; requestInFlight=false; hasFix=false; arrived=false
         main.removeCallbacks(tick)
         runCatching { location?.stopLocation(); location?.onDestroy() }; location=null
+        sysListener?.let { l -> runCatching { sysLoc?.removeUpdates(l) } }; sysListener = null; sysLoc = null
+        osmMode = false
         if (hadSession) RideRecorder.stop()
         route=null; tracker=null; status="网页导航已退出"
         if (hadSession && sendCancel) { BleLink.send("#y,0"); BleLink.send("#x,0"); BleLink.send("C") }

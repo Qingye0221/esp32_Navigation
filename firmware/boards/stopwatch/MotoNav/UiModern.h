@@ -395,6 +395,61 @@ static inline void drawThemedMapBackground() {
     aaDisc((float)CX, 120.0f, 5.5f, C_WHITE);
     aaDisc((float)CX, 120.0f, 3.0f, c_route);
     return;
+  } else if (tid == ST_MARAUDER) {
+    // 活点地图：古老羊皮纸纹理 + 双线手绘道路 + 排线建筑平面图 + 交替脚印 + 暗红路线 + 夜间魔杖微光
+    MarauderMap::init();
+    uint16_t paper = nightOn ? MarauderMap::C_NIGHT_CENTER : MarauderMap::C_PARCHMENT;
+    uint16_t inkDk = MarauderMap::C_INK_DARK;
+    uint16_t inkMd = MarauderMap::C_INK_MID;
+    uint16_t bldgC = nightOn ? 0x9C69 : MarauderMap::C_BLDG_FILL;
+    // 羊皮纸纤维底纹
+    for (int y = 0; y < H; y++) {
+      uint16_t *row = fb + y * W;
+      const int8_t *ptex = MarauderMap::parchmentTex;
+      for (int x = 0; x < W; x++) {
+        int8_t d = ptex ? ptex[((y & 127) << 7) | (x & 127)] : 0;
+        row[x] = MarauderMap::applyDelta565(paper, d);
+      }
+    }
+    // 排线建筑块
+    const int bx[3] = {88, 266, 134}, by[3] = {96, 108, 294}, bw[3] = {74, 82, 66}, bh[3] = {56, 68, 52};
+    for (int k = 0; k < 3; k++) {
+      gfx->fillRect(bx[k], by[k], bw[k], bh[k], bldgC);
+      gfx->drawRect(bx[k], by[k], bw[k], bh[k], inkDk);
+      for (int d = -bh[k]; d < bw[k]; d += 6) {
+        int x0 = max(bx[k], bx[k] + d);
+        int y0 = by[k] + max(0, -d);
+        int x1 = min(bx[k] + bw[k] - 1, bx[k] + d + bh[k] - 1);
+        int y1 = by[k] + min(bh[k] - 1, bw[k] - 1 - d);
+        if (x0 <= x1 && y0 <= y1) gfx->drawLine(x0, y0, x1, y1, inkMd);
+      }
+    }
+    // 双线手绘墨水道路
+    for (int x = 58; x < W; x += 96) {
+      gfx->fillRect(x - 5, 0, 10, H, inkDk);
+      gfx->fillRect(x - 3, 0, 6, H, paper);
+    }
+    for (int y = 64; y < H; y += 92) {
+      gfx->fillRect(0, y - 5, W, 10, inkDk);
+      gfx->fillRect(0, y - 3, W, 6, paper);
+    }
+    // 暗红墨水路线与古典蜡封终点
+    gfx->fillRect(CX - 3, 154, 6, 118, c_route);
+    gfx->fillRect(CX - 3, 151, 106, 6, c_route);
+    MarauderMap::drawDestSeal(gfx, (float)(CX + 102), 154.0f, false, 0.0f, nightOn);
+    // 几枚交替动态小脚印预览
+    uint16_t fpCol = nightOn ? MarauderMap::C_NIGHT_TEXT : inkDk;
+    MarauderMap::stampFootprintFb(fb, W, H, (float)(CX - 7), 332.0f, 0.0f, true,  fpCol, 150, 1.0f, nightOn, CX, CX);
+    MarauderMap::stampFootprintFb(fb, W, H, (float)(CX + 7), 308.0f, 0.0f, false, fpCol, 195, 1.0f, nightOn, CX, CX);
+    MarauderMap::stampFootprintFb(fb, W, H, (float)(CX - 7), 284.0f, 0.0f, true,  fpCol, 235, 1.0f, nightOn, CX, CX);
+    // 应用夜间魔杖照明 / 日间旧纸边缘
+    for (int y = 0; y < H; y++) {
+      uint16_t *row = fb + y * W;
+      for (int x = 0; x < W; x++) {
+        row[x] = MarauderMap::applyLightAtPixel(row[x], x, y, CX, CX, nightOn, 10);
+      }
+    }
+    return;
   } else if (tid == ST_DRAGON) {
     // 龙珠雷达：绿色同心网格圆与十字基准线
     uint16_t gridCol = 0x04A0;
