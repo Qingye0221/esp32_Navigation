@@ -1054,8 +1054,9 @@ void rasterViceRows(int y0, int y1, int step) {
   }
 }
 
-// 活点地图双核手绘羊皮纸光栅着色器：
-// 世界坐标绑定羊皮纸底纹 + 平滑手绘坐标微扰 + 钢笔浓淡双线墨水 + 建筑平面图排线 + 水域波浪 + 夜间魔杖发光
+// 活点地图双核极速羊皮纸正片叠底着色器：
+// 1. 羊皮纸直接读内部 SRAM 64x64 纹理，零 Flash 读取，零 PSRAM 纹理争用
+// 2. 同瓦片 2-邻域(右+下)快路径：单瓦片内直接命中同一 Cache Line，PSRAM 访问量降低 ~70%
 __attribute__((optimize("O3")))
 void rasterMarauderRows(int y0, int y1, int step) {
   uint16_t *fb = RM.fb;
@@ -1067,25 +1068,17 @@ void rasterMarauderRows(int y0, int y1, int step) {
   const int32_t backV16 = useBack ? (int32_t)lroundf(((float)(rasterBackHeader.y0 - rasY0) / rasMpp) * 65536.0f) : 0;
   const int backU = backU16 >> 16, backV = backV16 >> 16;
   const float R = 233.0f;
-  const int8_t *ptex = MarauderMap::parchmentTex;
-  const int8_t *wlut = MarauderMap::warpLut;
   const bool night = nightOn;
   const int lightCx = CX, lightCy = (int)lroundf(effectiveMapPy);
   const uint8_t breath = (uint8_t)(10 + 6 * sinf(millis() * 0.0016f));
-
-  const uint16_t cPaper  = night ? MarauderMap::C_NIGHT_CENTER : MarauderMap::C_PARCHMENT;
-  const uint16_t cRoadIn = night ? MarauderMap::mix565(MarauderMap::C_NIGHT_CENTER, MarauderMap::C_PARCH_LIGHT, 90) : MarauderMap::C_ROAD_FILL;
-  const uint16_t cInkDk  = MarauderMap::C_INK_DARK;
-  const uint16_t cInkMd  = night ? 0x6A65 : MarauderMap::C_INK_MID;
-  const uint16_t cWater  = night ? 0x8C6B : MarauderMap::C_WATER_BASE;
-  const uint16_t cPark   = night ? 0x9C88 : MarauderMap::C_PARK_BASE;
-  const uint16_t cBldg   = night ? 0x9C68 : MarauderMap::C_BLDG_FILL;
-  const bool drawHatch   = (sc >= 0.30f);
+  const bool drawHatch = (sc >= 0.30f);
 
   const uint8_t *fBuf = rasterBuf;
   const int fBW = rasBW;
   const int fLimU = (int)rasW - 2;
   const int fLimV = (int)rasH - 2;
+  const uint16_t *pSram = MarauderMap::paperSram;
+  const uint8_t *cSram = MarauderMap::cloudSram;
 
   for (int y = y0; y < y1; y += step) {
     float dyc = y + 0.5f - CX;
@@ -1099,87 +1092,98 @@ void rasterMarauderRows(int y0, int y1, int step) {
     uint16_t *row = fb + y * LCD_WIDTH;
 
     for (int x = xa; x <= xb; x++, U += DU, V += DV) {
-      int32_t ui0 = U >> 16, vi0 = V >> 16;
-      // 世界坐标（按源图格绑定，平移旋转时纸纹与手绘微扰自然随动）
-      int32_t wu = ui0 + (rasX0 >> 1);
-      int32_t wv = vi0 - (rasY0 >> 1);
-      int8_t pDelta = ptex ? ptex[((wv & 127) << 7) | (wu & 127)] : 0;
+      int32_t ui = U >> 16, vi = V >> 16;
+      int32_t wu = ui + (rasX0 >> 1);
+      int32_t wv = vi - (rasY0 >> 1);
+      uint16_t paper = pSram[(((wv >> 1) & 63) << 6) | ((wu >> 1) & 63)];
 
-      // 平滑手绘坐标微扰（约 ±0.52 源像素）：消除笔直硬边，保留真实几何拓扑
-      int32_t jx = (int32_t)wlut[((wv & 63) << 6) | (wu & 63)] * 850;
-      int32_t jy = (int32_t)wlut[(((wv + 23) & 63) << 6) | ((wu + 41) & 63)] * 850;
-      int32_t ui = (U + jx) >> 16;
-      int32_t vi = (V + jy) >> 16;
-
-      uint8_t idx = 0;
-      uint8_t iL = 0, iR = 0, iU = 0, iD = 0;
-      if ((uint32_t)(ui - 1) < (uint32_t)(fLimU - 1) && (uint32_t)(vi - 1) < (uint32_t)(fLimV - 1) && fBuf) {
-        idx = rasReadFast(fBuf, fBW, ui, vi);
-        if (idx == 1 || idx >= 3) {
-          iL = rasReadFast(fBuf, fBW, ui - 1, vi);
-          iR = rasReadFast(fBuf, fBW, ui + 1, vi);
-          iU = rasReadFast(fBuf, fBW, ui, vi - 1);
-          iD = rasReadFast(fBuf, fBW, ui, vi + 1);
+      uint8_t idx = 0, iR = 0, iD = 0;
+      if ((uint32_t)ui < (uint32_t)fLimU && (uint32_t)vi < (uint32_t)fLimV && fBuf) {
+        int lx = ui & 15, ly = vi & 15;
+        if (lx < 15 && ly < 15) {
+          // 同瓦片快路径：单次定位 + 同一 Cache Line 读当前/右/下
+          const uint8_t *blk = fBuf + (((size_t)(vi >> 4) * fBW + (ui >> 4)) << 7);
+          const uint8_t *r0 = blk + (ly << 3);
+          const uint8_t *r1 = r0 + 8;
+          uint8_t b0 = r0[lx >> 1];
+          idx = (lx & 1) ? (b0 >> 4) : (b0 & 15);
+          if (idx == 1 || idx == 3 || idx >= 4) {
+            iR = (lx & 1) ? (r0[(lx + 1) >> 1] & 15) : (b0 >> 4);
+            uint8_t bD = r1[lx >> 1];
+            iD = (lx & 1) ? (bD >> 4) : (bD & 15);
+          }
+        } else {
+          idx = rasReadFast(fBuf, fBW, ui, vi);
+          if (idx == 1 || idx == 3 || idx >= 4) {
+            iR = rasReadFast(fBuf, fBW, ui + 1, vi);
+            iD = rasReadFast(fBuf, fBW, ui, vi + 1);
+          }
         }
       } else {
         bool usedBack = false;
         idx = sampleRasterIdxSafe(ui, vi, useBack, backU, backV, usedBack);
-        iL = iR = iU = iD = idx;
+        iR = iD = idx;
       }
 
-      uint16_t col;
+      uint32_t gray = 224;
       if (idx == 1) {
-        // 道路：柔和蘸水笔双线墨水轮廓 + 亮暖羊皮纸路芯
-        int edgeCnt = (iL != 1) + (iR != 1) + (iU != 1) + (iD != 1);
+        int edgeCnt = (iR != 1) + (iD != 1);
         if (edgeCnt > 0) {
-          // 笔压随世界坐标缓慢变化，模拟钢笔浓淡与渗墨
-          uint32_t press = (uint32_t)(165 + ((pDelta + 22) * 2));
-          if (edgeCnt >= 2) { press += 35u; if (press > 235u) press = 235u; }
-          uint16_t inkTone = MarauderMap::mix565(cInkMd, cInkDk, press);
-          col = MarauderMap::mix565(cRoadIn, inkTone, press);
+          uint32_t mod = (uint32_t)((wu ^ (wv * 3)) & 31);
+          gray = (uint32_t)(162 - edgeCnt * 14 + (mod >> 1));
         } else {
-          col = MarauderMap::applyDelta565(cRoadIn, (int8_t)(pDelta >> 1));
+          gray = 255;
         }
       } else if (idx >= 4 && idx <= 7) {
-        // 建筑平面图：柔和焦茶褐轮廓 + 细腻 45° 斜线排线
-        int bEdge = (iL < 4) + (iR < 4) + (iU < 4) + (iD < 4);
-        bool isOutline = (idx == 5 || idx == 7 || bEdge > 0);
+        bool isOutline = (idx == 5 || idx == 7 || iR < 4 || iD < 4);
         if (isOutline) {
-          uint32_t press = (uint32_t)(155 + ((pDelta + 22) * 2));
-          if (press > 230u) press = 230u;
-          col = MarauderMap::mix565(cBldg, cInkDk, press);
+          gray = 134;
         } else if (drawHatch && (((wu + wv) & 5) == 0)) {
-          col = MarauderMap::mix565(cBldg, cInkMd, 115);
+          gray = 170;
         } else {
-          col = MarauderMap::applyDelta565(cBldg, pDelta);
+          gray = 204;
         }
       } else if (idx == 3) {
-        // 水域：次级墨水岸线 + 手绘短波浪线
-        bool shore = (iL != 3 || iR != 3 || iU != 3 || iD != 3);
-        if (shore) {
-          col = MarauderMap::mix565(cWater, cInkMd, 175);
+        // 水域：水浸染羊皮纸效果（干湿交界茶渍水痕边 + 低频受潮晕染）
+        bool tideline = (iR != 3 || iD != 3);
+        if (tideline) {
+          gray = 152;
         } else {
-          int wave = ((wv & 7) == ((wu >> 2) & 1)) && ((wu & 15) < 9);
-          col = wave ? MarauderMap::mix565(cWater, cInkMd, 105) : MarauderMap::applyDelta565(cWater, (int8_t)(pDelta >> 1));
+          uint8_t cld = cSram[(((wv >> 1) & 63) << 6) | ((wu >> 1) & 63)];
+          gray = (uint32_t)(178 + (cld >> 3)); // 178..210 柔和受潮水渍晕染
         }
       } else if (idx == 2) {
-        // 公园/林地：稀疏手绘微型树冠点簇
+        // 公园/林地：无绿纯羊皮纸同色系 + 稀疏深褐手绘小点
         int gx = wu & 15, gy = wv & 15;
-        uint32_t th = MarauderMap::hash2d(wu >> 4, wv >> 4);
-        int tx = 3 + (int)(th & 7), ty = 3 + (int)((th >> 3) & 7);
-        int ddx = gx - tx, ddy = gy - ty;
-        int d2 = ddx * ddx + ddy * ddy;
-        if (d2 == 4 || d2 == 5 || d2 == 0) {
-          col = MarauderMap::mix565(cPark, cInkMd, 125);
-        } else {
-          col = MarauderMap::applyDelta565(cPark, pDelta);
-        }
-      } else {
-        // 基础暖麦黄羊皮纸底纸
-        col = MarauderMap::applyDelta565(cPaper, pDelta);
+        gray = ((gx == 7 && gy == 7) || (gx == 8 && gy == 8)) ? 166 : 214;
       }
 
+      uint16_t col = MarauderMap::multiply565(paper, gray);
       row[x] = MarauderMap::applyLightAtPixel(col, x, y, lightCx, lightCy, night, breath);
+    }
+  }
+}
+
+struct { uint16_t *fb; int ox, oy, lightCy; bool night; uint8_t breath; } MPF;
+
+__attribute__((optimize("O3")))
+void marauderFillPaperRows(int y0, int y1, int step) {
+  uint16_t *fb = MPF.fb;
+  const uint16_t *pSram = MarauderMap::paperSram;
+  const int ox = MPF.ox, oy = MPF.oy, lcy = MPF.lightCy;
+  const bool night = MPF.night;
+  const uint8_t breath = MPF.breath;
+  for (int y = y0; y < y1; y += step) {
+    float dyc = y + 0.5f - CX;
+    if (fabsf(dyc) >= 233.0f) continue;
+    float half = sqrtf(233.0f * 233.0f - dyc * dyc);
+    int xa = max(0, (int)(CX - half)), xb = min(LCD_WIDTH - 1, (int)(CX + half));
+    uint16_t *row = fb + y * LCD_WIDTH;
+    int wy = ((y + oy) >> 1) & 63;
+    const uint16_t *pRow = pSram + (wy << 6);
+    for (int x = xa; x <= xb; x++) {
+      uint16_t p = MarauderMap::multiply565(pRow[((x + ox) >> 1) & 63], 232);
+      row[x] = MarauderMap::applyLightAtPixel(p, x, y, CX, lcy, night, breath);
     }
   }
 }
@@ -2076,15 +2080,19 @@ void drawMapZoomSlider(uint32_t now) {
   }
   prevShowBtns = showBtns;
 
+  const bool marauderTheme = (styleIdx() == ST_MARAUDER);
   uint8_t bgAlpha = mapZoomActive ? 190 : 110;
-  uint16_t iconColor = C_WHITE;
-  uint16_t borderCol = mapZoomActive ? 0x07E0 : C_WHITE; // 操作时边框变绿，静止时白色边框
+  uint16_t iconColor = marauderTheme ? MarauderMap::C_INK_DARK : C_WHITE;
+  uint16_t accentHl = marauderTheme ? MarauderMap::C_ACCENT : (uint16_t)0x07E0;
+  uint16_t borderCol = mapZoomActive ? accentHl : (marauderTheme ? MarauderMap::C_INK_MID : C_WHITE);
 
   // 2. 贴合圆屏边缘几何：半径增至 210（紧贴外圈进度环内缘，与 233 屏幕边缘严格同心）
   const float R_slider = 210.0f;
 
   // 3. 弧形滑轨槽圆点列 (66° 到 114°，跨越 48° 饱满圆弧，向外拱起 18.2px，完美契合屏幕边缘曲率)
-  uint16_t trackDotCol = mapZoomActive ? 0x6BF2 : 0x3A49; // 活跃时亮青色，平时细腻深灰
+  uint16_t trackDotCol = marauderTheme
+    ? (mapZoomActive ? MarauderMap::C_ACCENT : MarauderMap::C_INK_MID)
+    : (mapZoomActive ? 0x6BF2 : 0x3A49); // 活跃时亮青色，平时细腻深灰
   for (int deg = 66; deg <= 114; deg += 4) {
     float rad = deg * (float)M_PI / 180.0f;
     int tx = (int)lroundf(CX + R_slider * sinf(rad));
@@ -2101,11 +2109,11 @@ void drawMapZoomSlider(uint32_t now) {
   int ky = (int)lroundf(CX - R_slider * cosf(knobRad));
 
   if (mapZoomActive) {
-    gfx->fillCircle(kx, ky, 5, 0x07E0); // 只有正在缩放操作时才显示加粗亮绿滑块
-    gfx->drawCircle(kx, ky, 5, C_WHITE);
+    gfx->fillCircle(kx, ky, 5, accentHl);
+    gfx->drawCircle(kx, ky, 5, marauderTheme ? MarauderMap::C_HALO_DAY : C_WHITE);
   } else {
-    gfx->fillCircle(kx, ky, 3, C_WHITE); // 平时（包括刚进入地图展示加减号时）均为纯白高亮圆点
-    gfx->drawCircle(kx, ky, 3, 0x2124);
+    gfx->fillCircle(kx, ky, 3, marauderTheme ? MarauderMap::C_INK_DARK : C_WHITE);
+    gfx->drawCircle(kx, ky, 3, marauderTheme ? MarauderMap::C_HALO_DAY : 0x2124);
   }
 
   // 5. 加减号方形按钮：在操作中或 10s 倒计时内显示，超时自动隐藏
@@ -2120,16 +2128,17 @@ void drawMapZoomSlider(uint32_t now) {
     const int boxSize = 24;
     const int halfBox = 12;
     const int boxR = 4; // 微圆角 (4px) 方形底座
+    uint16_t boxBg = marauderTheme ? MarauderMap::C_PARCH_LIGHT : 0x0000;
 
-    // 加号 (+) 方形半透明底座与白色/绿色边框图标
-    drawTranslucentRoundRect(plusX - halfBox, plusY - halfBox, boxSize, boxSize, boxR, 0x0000, bgAlpha);
+    // 加号 (+) 方形半透明底座与边框图标
+    drawTranslucentRoundRect(plusX - halfBox, plusY - halfBox, boxSize, boxSize, boxR, boxBg, bgAlpha);
     gfx->drawRoundRect(plusX - halfBox, plusY - halfBox, boxSize, boxSize, boxR, borderCol);
     // 加号十字 (粗 2px)
     gfx->fillRect(plusX - 4, plusY - 1, 9, 2, iconColor);
     gfx->fillRect(plusX - 1, plusY - 4, 2, 9, iconColor);
 
-    // 减号 (-) 方形半透明底座与白色/绿色边框图标
-    drawTranslucentRoundRect(minusX - halfBox, minusY - halfBox, boxSize, boxSize, boxR, 0x0000, bgAlpha);
+    // 减号 (-) 方形半透明底座与边框图标
+    drawTranslucentRoundRect(minusX - halfBox, minusY - halfBox, boxSize, boxSize, boxR, boxBg, bgAlpha);
     gfx->drawRoundRect(minusX - halfBox, minusY - halfBox, boxSize, boxSize, boxR, borderCol);
     // 减号横线 (粗 2px)
     gfx->fillRect(minusX - 4, minusY - 1, 9, 2, iconColor);
@@ -2155,8 +2164,11 @@ void drawMapHudHint(uint32_t now) {
   const int cardX = CX - cardW / 2;
   const int cardY = 156;
   const bool active = usePitch ? mapPitchActive : mapZoomActive;
-  const uint16_t borderCol = active ? 0x07E0 : 0x4A69; // 正在操作时边框高亮绿色
-  drawTranslucentRoundRect(cardX, cardY, cardW, cardH, cardR, 0x0000, 200);
+  const bool marauderTheme = (styleIdx() == ST_MARAUDER);
+  const uint16_t borderCol = marauderTheme
+    ? (active ? MarauderMap::C_ACCENT : MarauderMap::C_INK_MID)
+    : (active ? 0x07E0 : 0x4A69); // 正在操作时边框高亮
+  drawTranslucentRoundRect(cardX, cardY, cardW, cardH, cardR, marauderTheme ? MarauderMap::C_PARCH_LIGHT : 0x0000, 200);
   gfx->drawRoundRect(cardX, cardY, cardW, cardH, cardR, borderCol);
 
   char buf[24];
@@ -2169,7 +2181,7 @@ void drawMapHudHint(uint32_t now) {
   } else {
     snprintf(buf, sizeof(buf), "ZOOM %.1fx", userMapScale);
   }
-  drawAaString((float)CX, (float)(cardY + cardH / 2), buf, 1.55f, 1.0f, 10.5f, C_WHITE, true);
+  drawAaString((float)CX, (float)(cardY + cardH / 2), buf, 1.55f, 1.0f, 10.5f, marauderTheme ? MarauderMap::C_INK_DARK : C_WHITE, true);
 }
 
 // 屏幕左侧边缘半透明 2D/3D 俯仰视角滑轨（与右侧缩放滑轨严格左右镜像对称）
@@ -2198,12 +2210,16 @@ void drawMapPitchSlider(uint32_t now) {
   if (!showBtns && prevShowBtnsP) navDirty = true;
   prevShowBtnsP = showBtns;
 
+  const bool marauderTheme = (styleIdx() == ST_MARAUDER);
   uint8_t bgAlpha = mapPitchActive ? 190 : 110;
-  uint16_t borderCol = mapPitchActive ? 0x07E0 : C_WHITE;
+  uint16_t accentHl = marauderTheme ? MarauderMap::C_ACCENT : (uint16_t)0x07E0;
+  uint16_t borderCol = mapPitchActive ? accentHl : (marauderTheme ? MarauderMap::C_INK_MID : C_WHITE);
   const float R_slider = 210.0f;
 
   // 左侧弧形滑轨槽圆点列（246° 下方 3D 到 294° 上方 2D）
-  uint16_t trackDotCol = mapPitchActive ? 0x6BF2 : 0x3A49;
+  uint16_t trackDotCol = marauderTheme
+    ? (mapPitchActive ? MarauderMap::C_ACCENT : MarauderMap::C_INK_MID)
+    : (mapPitchActive ? 0x6BF2 : 0x3A49);
   for (int deg = 246; deg <= 294; deg += 4) {
     float rad = deg * (float)M_PI / 180.0f;
     int tx = (int)lroundf(CX + R_slider * sinf(rad));
@@ -2219,11 +2235,11 @@ void drawMapPitchSlider(uint32_t now) {
   int ky = (int)lroundf(CX - R_slider * cosf(knobRad));
 
   if (mapPitchActive) {
-    gfx->fillCircle(kx, ky, 5, 0x07E0);
-    gfx->drawCircle(kx, ky, 5, C_WHITE);
+    gfx->fillCircle(kx, ky, 5, accentHl);
+    gfx->drawCircle(kx, ky, 5, marauderTheme ? MarauderMap::C_HALO_DAY : C_WHITE);
   } else {
-    gfx->fillCircle(kx, ky, 3, C_WHITE);
-    gfx->drawCircle(kx, ky, 3, 0x2124);
+    gfx->fillCircle(kx, ky, 3, marauderTheme ? MarauderMap::C_INK_DARK : C_WHITE);
+    gfx->drawCircle(kx, ky, 3, marauderTheme ? MarauderMap::C_HALO_DAY : 0x2124);
   }
 
   if (showBtns) {
@@ -2233,14 +2249,16 @@ void drawMapPitchSlider(uint32_t now) {
     const int x3d = (int)lroundf(CX - R_btn * 0.8829f);
     const int y3d = (int)lroundf(CX + R_btn * 0.4695f);
     const int boxSize = 24, halfBox = 12, boxR = 4;
+    uint16_t boxBg = marauderTheme ? MarauderMap::C_PARCH_LIGHT : 0x0000;
+    uint16_t txtCol = marauderTheme ? MarauderMap::C_INK_DARK : C_WHITE;
 
-    drawTranslucentRoundRect(x2d - halfBox, y2d - halfBox, boxSize, boxSize, boxR, 0x0000, bgAlpha);
-    gfx->drawRoundRect(x2d - halfBox, y2d - halfBox, boxSize, boxSize, boxR, (userMapPitch >= 88.5f) ? 0x07E0 : borderCol);
-    drawAaString((float)x2d, (float)y2d, "2D", 1.15f, 0.9f, 11.0f, C_WHITE, true);
+    drawTranslucentRoundRect(x2d - halfBox, y2d - halfBox, boxSize, boxSize, boxR, boxBg, bgAlpha);
+    gfx->drawRoundRect(x2d - halfBox, y2d - halfBox, boxSize, boxSize, boxR, (userMapPitch >= 88.5f) ? accentHl : borderCol);
+    drawAaString((float)x2d, (float)y2d, "2D", 1.15f, 0.9f, 11.0f, txtCol, true);
 
-    drawTranslucentRoundRect(x3d - halfBox, y3d - halfBox, boxSize, boxSize, boxR, 0x0000, bgAlpha);
-    gfx->drawRoundRect(x3d - halfBox, y3d - halfBox, boxSize, boxSize, boxR, (userMapPitch < 88.5f) ? 0x07E0 : borderCol);
-    drawAaString((float)x3d, (float)y3d, "3D", 1.15f, 0.9f, 11.0f, C_WHITE, true);
+    drawTranslucentRoundRect(x3d - halfBox, y3d - halfBox, boxSize, boxSize, boxR, boxBg, bgAlpha);
+    gfx->drawRoundRect(x3d - halfBox, y3d - halfBox, boxSize, boxSize, boxR, (userMapPitch < 88.5f) ? accentHl : borderCol);
+    drawAaString((float)x3d, (float)y3d, "3D", 1.15f, 0.9f, 11.0f, txtCol, true);
   }
 }
 
@@ -2258,8 +2276,10 @@ void drawArriveBanner(uint32_t now) {
   const int yTop = (LCD_HEIGHT > 300) ? 298 : (int)(LCD_HEIGHT * 0.64f);
 
   // 呼吸发光边框
+  const bool marauderTheme = (styleIdx() == ST_MARAUDER);
+  const uint16_t hlCol = marauderTheme ? MarauderMap::C_GOLD : (uint16_t)0x07E0;
   float br = 0.5f + 0.5f * sinf((now - arrivedBannerAt) * 0.005f);
-  uint16_t borderCol = blend565(0x07E0, 0x4A69, (int)(br * 160));
+  uint16_t borderCol = blend565(hlCol, marauderTheme ? MarauderMap::C_INK_DARK : 0x4A69, (int)(br * 160));
 
   // 填充圆弧贴合圆屏底部的下半圆区域 + 呼吸发光顶边与外弧线
   for (int y = yTop; y < LCD_HEIGHT; y++) {
@@ -2274,22 +2294,22 @@ void drawArriveBanner(uint32_t now) {
     for (int x = x0; x <= x1; x++) {
       int dx = x - CX;
       int d2 = dx * dx + dy2;
-      row[x] = (isTopEdge || d2 >= rInner2) ? borderCol : 0x0841;
+      row[x] = (isTopEdge || d2 >= rInner2) ? borderCol : (marauderTheme ? MarauderMap::C_NIGHT_EDGE : 0x0841);
     }
   }
 
-  // 绿色小圆点标志（顶部中央）
+  // 小圆点标志（顶部中央）
   int dotY = yTop + ((LCD_WIDTH > 300) ? 14 : 10);
-  gfx->fillCircle(CX, dotY, (LCD_WIDTH > 300 ? 5 : 4), 0x07E0);
+  gfx->fillCircle(CX, dotY, (LCD_WIDTH > 300 ? 5 : 4), hlCol);
 
   if (LCD_WIDTH > 300) {
-    drawAaString((float)CX, (float)(yTop + 34), "ARRIVED", 3.1f, 1.75f, 18.5f, C_WHITE, true);
+    drawAaString((float)CX, (float)(yTop + 34), "ARRIVED", 3.1f, 1.75f, 18.5f, marauderTheme ? MarauderMap::C_NIGHT_TEXT : C_WHITE, true);
     if (tripM >= 0) {
       char buf[48];
       snprintf(buf, sizeof(buf), "TRIP %.1fKM · %dMIN", tripM / 1000.0f, tripMin);
-      drawAaString((float)CX, (float)(yTop + 62), buf, 1.75f, 1.0f, 10.8f, 0x07E0, true);
+      drawAaString((float)CX, (float)(yTop + 62), buf, 1.75f, 1.0f, 10.8f, hlCol, true);
     } else {
-      drawAaString((float)CX, (float)(yTop + 62), "DESTINATION REACHED", 1.65f, 0.95f, 10.0f, 0x07E0, true);
+      drawAaString((float)CX, (float)(yTop + 62), "DESTINATION REACHED", 1.65f, 0.95f, 10.0f, hlCol, true);
     }
 
     // 阶段二：底部「记住车位 · 寻车信标」一键按钮（y = yTop + 80 .. yTop + 124 = 378 .. 422）
@@ -3018,7 +3038,7 @@ void drawNavHints(int bannerY) {
     String dots = String("...").substring(0, 1 + (now / 400) % 3);
     drawBanner("REROUTING" + dots, bannerY, C_ORANGE);
   } else if (fasterAt) {
-    drawBanner("FASTER ROUTE  -" + String(fasterMin) + "min", bannerY, C_GREEN);
+    drawBanner("FASTER ROUTE  -" + String(fasterMin) + "min", bannerY, styleIdx() == ST_MARAUDER ? MarauderMap::C_GOLD : C_GREEN);
   }
   if (gpsWeak) {                                                  // 左上角：橙色 “GPS” 加一条斜杠
     const int gx = CX - 128, gy = 150;
@@ -3565,8 +3585,21 @@ void drawMapFrame() {
     drawRasterMap(cx, cy, sc, cs, sn);     // v2.5 天地图图片地图
   } else if (is3d && vecOK) {
     drawVectorMap3D(cx, cy, sc, cs, sn);   // 第二阶段：3D 纯矢量底图渲染
+  } else if (styleIdx() == ST_MARAUDER) {
+    uint16_t *fb = gfx->getFramebuffer();
+    if (fb) {
+      MPF.fb = fb;
+      MPF.ox = (int)lroundf(cx * 0.5f);
+      MPF.oy = (int)lroundf(cy * 0.5f);
+      MPF.lightCy = (int)lroundf(effectiveMapPy);
+      MPF.night = nightOn;
+      MPF.breath = (uint8_t)(10 + 6 * sinf(t * 0.0016f));
+      parallelRows(marauderFillPaperRows, (int)(CX - 233), (int)(CX + 233));
+    } else {
+      gfx->fillScreen(nightOn ? MarauderMap::C_NIGHT_CENTER : C_BLOCK);
+    }
   } else {
-    gfx->fillScreen(styleIdx() == ST_MARAUDER && nightOn ? MarauderMap::C_NIGHT_CENTER : C_BLOCK);
+    gfx->fillScreen(C_BLOCK);
   }
   profMark(0);
   // 地图块里的要素（文件里已按：水面、绿地、细路 → 粗路 排好序）
@@ -3602,12 +3635,16 @@ void drawMapFrame() {
       if (c < 1 || c > 5) c = 5;
       if (marauderVec) {
         float w = fmaxf(2.4f, roadW[c] * wk);
-        mapPolyline(tmpX, tmpY, np, w + 2.2f, MarauderMap::C_INK_DARK, false);
-        mapPolyline(tmpX, tmpY, np, fmaxf(1.2f, w - 1.4f), MarauderMap::C_ROAD_FILL, false);
+        if (c <= 3) {
+          mapPolyline(tmpX, tmpY, np, w + 2.0f, MarauderMap::C_INK_DARK, false);
+          mapPolyline(tmpX, tmpY, np, fmaxf(1.2f, w - 1.4f), MarauderMap::C_ROAD_FILL, false);
+        } else {
+          mapPolyline(tmpX, tmpY, np, fmaxf(1.5f, w * 0.55f), MarauderMap::C_INK_MID, false);
+        }
       } else {
         uint16_t rc = (styleIdx() == ST_MINIMAL && c <= 2)
           ? (nightOn ? C_MINIMAL_MAJOR_NIGHT : C_MINIMAL_MAJOR_DAY) : C_ROADM;
-        mapPolyline(tmpX, tmpY, np, fmaxf(2.0f, roadW[c] * wk), rc, false);
+        mapPolyline(tmpX, tmpY, np, fmaxf(2.0f, roadW[c] * wk), rc, true);
       }
     }
   }
@@ -3626,6 +3663,9 @@ void drawMapFrame() {
     else drawGhost(cx, cy, sc, cs, sn, viewR, fmaxf(3, 5 * wk));   // v4.4 原路线（导入的分享路线）
   }
   const bool marauder = (styleIdx() == ST_MARAUDER);
+  if (marauder && (useRaster || vecOK)) {
+    MarauderMap::beginRevealIfPending(t);
+  }
   if (!cruiseOn && routeN > 1 && routeFrame == posFrame) {
     updateRouteProgress(cx, cy);
     float split = routeProg >= 0 ? routeProg : 0;
@@ -3658,7 +3698,24 @@ void drawMapFrame() {
   profMark(2);
   if (marauder) {
     MarauderMap::updateFootprints(cx, cy, viewHdg, posKmh, sc, posFrame, gpsWeak, t, posAt);
-    MarauderMap::drawFootprints(gfx->getFramebuffer(), LCD_WIDTH, LCD_HEIGHT, cx, cy, sc, cs, sn, viewHdg, effectiveMapPy, nightOn, t);
+    if (is3d) {
+      MarauderMap::drawFootprintsProjected(gfx->getFramebuffer(), LCD_WIDTH, LCD_HEIGHT, viewHdg, effectiveMapPy, nightOn, t,
+        [&](float wx, float wy, float &sx, float &sy, float &scaleMul) -> bool {
+          float s = 1.0f;
+          if (!cam3d.projectWorld(wx, wy, 0.0f, sx, sy, s)) return false;
+          scaleMul = constrain(s / fmaxf(sc, 0.1f), 0.45f, 1.35f);
+          return true;
+        });
+    } else {
+      MarauderMap::drawFootprintsProjected(gfx->getFramebuffer(), LCD_WIDTH, LCD_HEIGHT, viewHdg, effectiveMapPy, nightOn, t,
+        [&](float wx, float wy, float &sx, float &sy, float &scaleMul) -> bool {
+          float dx = wx - cx, dy = wy - cy;
+          sx = CX + sc * (dx * cs - dy * sn);
+          sy = effectiveMapPy - sc * (dx * sn + dy * cs);
+          scaleMul = 1.0f;
+          return true;
+        });
+    }
     if (MarauderMap::hasActiveFootprints()) navDirty = true;
   }
   obsN = 0;                                             // v3.8 占位框从头登记
@@ -3732,9 +3789,19 @@ void drawMapFrame() {
   drawNavStarButton(t);                                 // 导航/巡航态轻触空白处浮现的底部五角星按钮
   if (destSheetOpen) drawDestinationsSheet();           // 收藏地点与沿途快捷服务抽屉
   if (routePickerOpen) drawRoutePickerSheet();          // 圆屏独立选路浮层
-  if (marauder && MarauderMap::themeEnterAt) {
-    MarauderMap::drawScrollTransition(gfx->getFramebuffer(), LCD_WIDTH, LCD_HEIGHT, nightOn, t);
-    if (MarauderMap::themeEnterAt) navDirty = true;
+  if (marauder && (MarauderMap::pendingReveal || MarauderMap::themeEnterAt)) {
+    if (MarauderMap::pendingReveal) {
+      // 等待手机端新底图到达期间保持真实空白羊皮纸底，杜绝黑屏闪烁
+      uint16_t *fb = gfx->getFramebuffer();
+      if (fb) {
+        MPF.fb = fb; MPF.ox = 0; MPF.oy = 0; MPF.lightCy = CX; MPF.night = nightOn; MPF.breath = 10;
+        parallelRows(marauderFillPaperRows, (int)(CX - 233), (int)(CX + 233));
+      }
+      navDirty = true;
+    } else {
+      MarauderMap::drawScrollTransition(gfx->getFramebuffer(), LCD_WIDTH, LCD_HEIGHT, nightOn, t);
+      if (MarauderMap::themeEnterAt) navDirty = true;
+    }
   }
   // v2.9 小地图里不画顶部的蓝牙小圆点（会和 N 标记重叠；能收到地图就说明连着）
   needFlush = true;

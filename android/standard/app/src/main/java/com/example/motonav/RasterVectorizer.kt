@@ -208,8 +208,8 @@ object RasterVectorizer {
         val skel = roadMask.clone()
         val toZero = IntArray(gw * gh)
 
-        // Zhang-Suen 迭代细化，提取 1px 中心线骨架
-        for (iter in 0 until 8) {
+        // Zhang-Suen 迭代细化（完整收敛，最多 24 轮），确保宽主干道彻底细化为 1px 中心线
+        for (iter in 0 until 24) {
             if (shouldCancel()) throw InterruptedException()
             var changed = false
             for (phase in 0..1) {
@@ -258,17 +258,70 @@ object RasterVectorizer {
             if (!changed) break
         }
 
+        // 1. 消除 4-邻域 L 型冗余角点（避免直路被判定成 deg>=3 的假交叉口而切碎）
+        for (y in 1 until gh - 1) {
+            val row = y * gw
+            for (x in 1 until gw - 1) {
+                val idx = row + x
+                if (skel[idx].toInt() == 0) continue
+                val n = skel[idx - gw].toInt()
+                val s = skel[idx + gw].toInt()
+                val w = skel[idx - 1].toInt()
+                val e = skel[idx + 1].toInt()
+                val nw = skel[idx - gw - 1].toInt()
+                val ne = skel[idx - gw + 1].toInt()
+                val sw = skel[idx + gw - 1].toInt()
+                val se = skel[idx + gw + 1].toInt()
+                val corner = (n == 1 && e == 1 && s == 0 && w == 0 && sw == 0) ||
+                             (e == 1 && s == 1 && w == 0 && n == 0 && nw == 0) ||
+                             (s == 1 && w == 1 && n == 0 && e == 0 && ne == 0) ||
+                             (w == 1 && n == 1 && e == 0 && s == 0 && se == 0)
+                if (corner) skel[idx] = 0
+            }
+        }
+
         val dx8 = intArrayOf(1, 1, 0, -1, -1, -1, 0, 1)
         val dy8 = intArrayOf(0, 1, 1, 1, 0, -1, -1, -1)
 
         fun degree(x: Int, y: Int): Int {
             var d = 0
-            val idx = y * gw + x
             for (k in 0 until 8) {
                 val nx = x + dx8[k]; val ny = y + dy8[k]
                 if (nx in 0 until gw && ny in 0 until gh && skel[ny * gw + nx].toInt() != 0) d++
             }
             return d
+        }
+
+        // 2. 短毛刺剪枝：消除 <= 4 格的假分支，防止路边锯齿凸起打断主路
+        for (y in 1 until gh - 1) {
+            for (x in 1 until gw - 1) {
+                if (skel[y * gw + x].toInt() == 0 || degree(x, y) != 1) continue
+                val spur = IntArray(5)
+                spur[0] = y * gw + x
+                var len = 1
+                var px = x; var py = y
+                var cx = x; var cy = y
+                var hitJunction = false
+                while (len <= 4) {
+                    var nx = -1; var ny = -1
+                    for (k in 0 until 8) {
+                        val tx = cx + dx8[k]; val ty = cy + dy8[k]
+                        if (tx !in 1 until gw - 1 || ty !in 1 until gh - 1) continue
+                        if (tx == px && ty == py) continue
+                        if (skel[ty * gw + tx].toInt() != 0) { nx = tx; ny = ty; break }
+                    }
+                    if (nx < 0) break
+                    val d = degree(nx, ny)
+                    if (d >= 3) { hitJunction = true; break }
+                    if (d != 2) break
+                    spur[len++] = ny * gw + nx
+                    px = cx; py = cy
+                    cx = nx; cy = ny
+                }
+                if (hitJunction && len <= 4) {
+                    for (i in 0 until len) skel[spur[i]] = 0
+                }
+            }
         }
 
         val visited = BooleanArray(gw * gh)
@@ -310,8 +363,23 @@ object RasterVectorizer {
             }
 
             if (pts.size < 4) return
+            val rawArr = pts.toDoubleArray()
+            val nPts = rawArr.size / 2
+            // 3. 端点固定 3 轮滑动平均平滑：消除 4m 像素网格锯齿，保持路口端点不动
+            if (nPts >= 3) {
+                var cur = rawArr
+                repeat(3) {
+                    val nxt = cur.clone()
+                    for (i in 1 until nPts - 1) {
+                        nxt[2 * i] = 0.25 * cur[2 * (i - 1)] + 0.5 * cur[2 * i] + 0.25 * cur[2 * (i + 1)]
+                        nxt[2 * i + 1] = 0.25 * cur[2 * (i - 1) + 1] + 0.5 * cur[2 * i + 1] + 0.25 * cur[2 * (i + 1) + 1]
+                    }
+                    cur = nxt
+                }
+                for (i in cur.indices) rawArr[i] = cur[i]
+            }
             val cls = estimateRoadClass(roadMask, gw, gh, gxList, mpp)
-            val simp = MapGeo.simplify(pts.toDoubleArray(), max(1.5, mpp * 0.45))
+            val simp = MapGeo.simplify(rawArr, max(4.5, mpp * 1.25))
             if (simp.size >= 4) {
                 out.add(MapGeo.Feature(cls, false, simp))
             }

@@ -123,6 +123,7 @@ No need to download hundreds of megabytes of Android SDK or compiler tools:
 ### Upstream & Dependencies
 - **[zyn950929/MotoNav](https://github.com/zyn950929/MotoNav)**: Foundation of original navigation workflows;
 - **[Trentct/m5stack-stopwatch-avatar](https://github.com/Trentct/m5stack-stopwatch-avatar)**: KK dynamic 60fps avatar engine (AGPL-3.0);
+- **[icochi/The-Marauders-Map](https://github.com/icochi/The-Marauders-Map)**: Parchment texture, 4-frame footprint animation, and cloud reveal design reference & assets for the Marauder's Map theme (MIT License);
 - **[M5Stack](https://m5stack.com/)**: Hardware and driver ecosystem;
 - **[vanddccd](https://github.com/vanddccd)**: Hardware-level power management and true shutdown optimization;
 - **Qingye**: Extensive road-testing feedback and interaction design suggestions.

@@ -202,7 +202,7 @@ object WebMotorGuide {
                 status = "GPS 信号弱，导航进度已暂停，等待新定位"
                 BleLink.send("#x,1")
             }
-            main.postDelayed(this, if (simulation && !paused) 100L else 1000L)
+            main.postDelayed(this, if (simulation && !paused) 450L else 1000L)
         }
     }
 

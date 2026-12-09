@@ -203,6 +203,7 @@ M5Stack Stopwatch 机身自带强力磁吸底座，拆装非常便捷，以下�
 ### 核心项目与第三方依赖致谢
 - **[zyn950929/MotoNav](https://github.com/zyn950929/MotoNav)**：奠定了原项目的骑行导航基础；
 - **[Trentct/m5stack-stopwatch-avatar](https://github.com/Trentct/m5stack-stopwatch-avatar)**：提供了出色的 KK 60fps 动态表情引擎；
+- **[icochi/The-Marauders-Map](https://github.com/icochi/The-Marauders-Map)**：为「活点地图」导航主题提供了羊皮纸纹理、4 帧踩踏脚印与云雾浮现动画设计参考及素材（MIT 许可）；
 - **[M5Stack](https://m5stack.com/)**：提供了 M5Stopwatch 硬件及驱动生态支持；
 - **[vanddccd](https://github.com/vanddccd)**：为 Stopwatch 贡献了硬件级真关机电源管理优化；
 - **[Qingye0221](https://github.com/Qingye0221)**：热情参与实车道路路测，针对转弯响应、缩放手势与视觉交互提出了宝贵实测建议。

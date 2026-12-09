@@ -610,8 +610,13 @@ void drawTripDot(float p) {
   if (p <= 0.002f || p >= 0.998f) return;
   float a = p * 2 * PI;
   float x = CX + TRIP_RING_R * sinf(a), y = CX - TRIP_RING_R * cosf(a);
-  aaDisc(x, y, 4.5f, C_BLACK);
-  aaDisc(x, y, 3.0f, C_WHITE);
+  if (styleIdx() == ST_MARAUDER) {
+    aaDisc(x, y, 4.5f, MarauderMap::C_INK_DARK);
+    aaDisc(x, y, 3.0f, nightOn ? MarauderMap::C_NIGHT_GLOW : MarauderMap::C_GOLD);
+  } else {
+    aaDisc(x, y, 4.5f, C_BLACK);
+    aaDisc(x, y, 3.0f, C_WHITE);
+  }
 }
 
 // 大箭头画面用：整圈行程环（最外环）
