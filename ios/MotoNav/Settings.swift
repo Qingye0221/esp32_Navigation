@@ -7,8 +7,8 @@ final class Settings: ObservableObject {
     static let shared = Settings()
     private let ud = UserDefaults.standard
 
-    /// 风格编号（和固件一样）；列表顺序
-    static let themeOrder = [1, 0, 5, 11, 12]
+    /// 风格编号（和固件一样）；列表顺序（暂隐藏 12: 活点地图）
+    static let themeOrder = [1, 0, 5, 11]
     static func themeName(_ t: Int) -> String {
         switch t {
         case 11: return "龙珠雷达"

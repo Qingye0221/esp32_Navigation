@@ -73,7 +73,7 @@ object MapFeeder {
     const val THEME_DRAGON = MapStylePolicy.DRAGON_RADAR
     const val THEME_MARAUDER = MapStylePolicy.MARAUDER_MAP
     fun routeOnly() = !MapStylePolicy.usesBasemap(theme)
-    val THEME_ORDER = listOf(1, 0, 5, THEME_DRAGON, THEME_MARAUDER)   // 列表里的顺序
+    val THEME_ORDER = listOf(1, 0, 5, THEME_DRAGON)   // 列表里的顺序（暂隐藏 THEME_MARAUDER）
     @Volatile var curve = false                                  // v5.9 弯道急缓上色
         private set
     private const val SAT_HALF = 700.0                           // v5.9 卫星图地图块半边长（米）
