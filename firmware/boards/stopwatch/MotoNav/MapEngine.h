@@ -1164,13 +1164,16 @@ void rasterMarauderRows(int y0, int y1, int step) {
   }
 }
 
-struct { uint16_t *fb; int ox, oy, lightCy; bool night; uint8_t breath; } MPF;
+struct { uint16_t *fb; float cx, cy, sc, cs, sn; int lightCy; bool night; uint8_t breath; } MPF;
 
 __attribute__((optimize("O3")))
 void marauderFillPaperRows(int y0, int y1, int step) {
   uint16_t *fb = MPF.fb;
   const uint16_t *pSram = MarauderMap::paperSram;
-  const int ox = MPF.ox, oy = MPF.oy, lcy = MPF.lightCy;
+  const float cx = MPF.cx, cy = MPF.cy, inv = 1.0f / MPF.sc, cs = MPF.cs, sn = MPF.sn;
+  const int32_t DU = (int32_t)(cs * inv * 65536.0f);
+  const int32_t DV = (int32_t)(sn * inv * 65536.0f);
+  const int lcy = MPF.lightCy;
   const bool night = MPF.night;
   const uint8_t breath = MPF.breath;
   for (int y = y0; y < y1; y += step) {
@@ -1178,11 +1181,14 @@ void marauderFillPaperRows(int y0, int y1, int step) {
     if (fabsf(dyc) >= 233.0f) continue;
     float half = sqrtf(233.0f * 233.0f - dyc * dyc);
     int xa = max(0, (int)(CX - half)), xb = min(LCD_WIDTH - 1, (int)(CX + half));
+    float rx = (xa + 0.5f - CX) * inv, ry = (lcy - (y + 0.5f)) * inv;
+    float dx = rx * cs + ry * sn, dy = -rx * sn + ry * cs;
+    int32_t U = (int32_t)((cx + dx) * 65536.0f);
+    int32_t V = (int32_t)(-(cy + dy) * 65536.0f);
     uint16_t *row = fb + y * LCD_WIDTH;
-    int wy = ((y + oy) >> 1) & 63;
-    const uint16_t *pRow = pSram + (wy << 6);
-    for (int x = xa; x <= xb; x++) {
-      uint16_t p = MarauderMap::multiply565(pRow[((x + ox) >> 1) & 63], 232);
+    for (int x = xa; x <= xb; x++, U += DU, V += DV) {
+      uint16_t paper = pSram[(((V >> 17) & 63) << 6) | ((U >> 17) & 63)];
+      uint16_t p = MarauderMap::multiply565(paper, 232);
       row[x] = MarauderMap::applyLightAtPixel(p, x, y, CX, lcy, night, breath);
     }
   }
@@ -3589,8 +3595,11 @@ void drawMapFrame() {
     uint16_t *fb = gfx->getFramebuffer();
     if (fb) {
       MPF.fb = fb;
-      MPF.ox = (int)lroundf(cx * 0.5f);
-      MPF.oy = (int)lroundf(cy * 0.5f);
+      MPF.cx = cx;
+      MPF.cy = cy;
+      MPF.sc = sc;
+      MPF.cs = cs;
+      MPF.sn = sn;
       MPF.lightCy = (int)lroundf(effectiveMapPy);
       MPF.night = nightOn;
       MPF.breath = (uint8_t)(10 + 6 * sinf(t * 0.0016f));
@@ -3794,7 +3803,7 @@ void drawMapFrame() {
       // 等待手机端新底图到达期间保持真实空白羊皮纸底，杜绝黑屏闪烁
       uint16_t *fb = gfx->getFramebuffer();
       if (fb) {
-        MPF.fb = fb; MPF.ox = 0; MPF.oy = 0; MPF.lightCy = CX; MPF.night = nightOn; MPF.breath = 10;
+        MPF.fb = fb; MPF.cx = cx; MPF.cy = cy; MPF.sc = sc; MPF.cs = cs; MPF.sn = sn; MPF.lightCy = CX; MPF.night = nightOn; MPF.breath = 10;
         parallelRows(marauderFillPaperRows, (int)(CX - 233), (int)(CX + 233));
       }
       navDirty = true;
