@@ -839,9 +839,10 @@ void loop() {
 
   // animateCat removed for modern UI
 
-  // 6. 有变化才把画布推到屏幕（小地图帧异步推送，其他画面同步推送）
+  // 6. 有变化才把画布推到屏幕（小地图帧与音乐交互/动画帧异步推送，其他画面同步推送）
+  const bool musicAnimating = (page == 2) && (coverTouchActive || volSliding || coverFlySpeed != 0 || coverSlideDx != 0 || fabsf(lyricScrollOffset) > 0.1f || musicLikePending);
   if (needFlush && !sliding) {
-    if (frameIsMap) flushAsync(); else flushSync();
+    if (frameIsMap || musicAnimating) flushAsync(); else flushSync();
     needFlush = false;
     frameIsMap = false;
   }
@@ -864,5 +865,5 @@ void loop() {
         idlePowerOffShutdown();
     }
   }
-  delay((mapNow || page == 4) ? 1 : 10);
+  delay((mapNow || page == 4 || musicAnimating) ? 1 : 10);
 }

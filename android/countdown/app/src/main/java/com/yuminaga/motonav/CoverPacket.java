@@ -13,8 +13,9 @@ import java.util.zip.Deflater;
  */
 public final class CoverPacket {
     public static final int TYPE_COVER = 6;
-    public static final int TARGET_SIZE = 180;
+    public static final int TARGET_SIZE = 206;
     public static final int FLAG_PALETTE = 0x8000;
+    public static final int FLAG_JPEG = 0x4000;
     public static final int FLAG_DEFLATE = 0x2000;
 
     public static final class Encoded {
@@ -30,6 +31,21 @@ public final class CoverPacket {
     }
 
     private CoverPacket() {}
+
+    /**
+     * 真彩色 JPEG 编码打包（206x206 1:1 像素对齐，真彩色 RGB565 65,536 色，体积约 8~18 KB）。
+     * 包头：0..1 u16 w, 2..3 u16 h, 4..5 u16 FLAG_JPEG, 6..9 u32 jpegLen, 10.. jpegBytes
+     */
+    public static Encoded encodeJpeg(int w, int h, byte[] jpegBytes) {
+        if (jpegBytes == null || jpegBytes.length == 0 || w <= 0 || h <= 0) return null;
+        ByteArrayOutputStream wire = new ByteArrayOutputStream(10 + jpegBytes.length);
+        writeU16(wire, w);
+        writeU16(wire, h);
+        writeU16(wire, FLAG_JPEG);
+        writeI32(wire, jpegBytes.length);
+        wire.write(jpegBytes, 0, jpegBytes.length);
+        return new Encoded(w, h, wire.toByteArray());
+    }
 
     /** 将 32 位 ARGB 像素数组量化为 16 色 RGB565 调色板及 4-bit 颜色索引，并进行 RLE + Deflate 压缩。 */
     public static Encoded encode(int[] argb, int w, int h) {

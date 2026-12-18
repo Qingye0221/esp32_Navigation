@@ -25,6 +25,8 @@ object MusicBridge {
     private var lastToggleTime = 0L
     private var lastTrackSkipTime = 0L
     private var lastLikedState: Boolean? = null
+    private var pendingLikeValue: Boolean? = null
+    private var pendingLikeUntil = 0L
     private val callback = object : MediaController.Callback() {
         override fun onMetadataChanged(metadata: MediaMetadata?) { publish() }
         override fun onPlaybackStateChanged(state: PlaybackState?) { publish() }
@@ -70,7 +72,9 @@ object MusicBridge {
         val posMs = state?.position ?: -1L
         val durSec = if (durMs > 0) (durMs / 1000).toInt() else 0
         val posSec = if (posMs >= 0) (posMs / 1000).toInt() else 0
-        LyricsBridge.update(title, artist, durSec, posMs, playing)
+        val album = meta?.getString(MediaMetadata.METADATA_KEY_ALBUM) ?: ""
+        val mediaId = meta?.getString(MediaMetadata.METADATA_KEY_MEDIA_ID) ?: ""
+        LyricsBridge.update(title, artist, durSec, posMs, playing, album, mediaId)
         val status = "#Z,${if (mc != null) 1 else 0},${if (playing) 1 else 0},$mask,$durSec,$posSec"
         if (force || lastText != "$title\n$artist") {
             lastText = "$title\n$artist"
@@ -81,9 +85,19 @@ object MusicBridge {
         }
         syncCover(mc, meta, c, force)
         val isLiked = detectLiked(mc, meta)
-        if (isLiked != null && (force || isLiked != lastLikedState)) {
-            lastLikedState = isLiked
-            BleLink.send("#MLK,${if (isLiked) 1 else 0}")
+        val nowUptime = SystemClock.uptimeMillis()
+        if (isLiked != null) {
+            val locked = pendingLikeValue != null && nowUptime < pendingLikeUntil
+            if (locked && isLiked == pendingLikeValue) {
+                pendingLikeUntil = 0L
+                pendingLikeValue = null
+            }
+            if (!locked || isLiked == pendingLikeValue) {
+                if (force || isLiked != lastLikedState) {
+                    lastLikedState = isLiked
+                    BleLink.send("#MLK,${if (isLiked) 1 else 0}")
+                }
+            }
         }
         if (force || lastState != status) { lastState = status; BleLink.send(status) }
     }
@@ -185,8 +199,8 @@ object MusicBridge {
     fun onScreenEvent(action: String, touchInfo: String = "") {
         handler.post {
             if (action == "H") { info = "触摸未命中按钮：$touchInfo"; return@post }
-            refresh(action == "Q")
-            if (action == "Q") return@post
+            if (action == "Q") { refresh(true); return@post }
+            if (current == null) refresh(false)
             if (action == "V") {
                 val vol = touchInfo.toIntOrNull() ?: return@post
                 val am = ctx?.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
@@ -202,54 +216,63 @@ object MusicBridge {
                 val mc = current
                 if (mc == null) { info = "收到喜欢/收藏操作，但没有可控制的播放器"; BleLink.sendEvent("#ZACK,5"); return@post }
                 val liked = touchInfo == "1"
+                // 乐观锁定 1.8s，防止播放器尚未异步更新状态前把旧状态 #MLK 回传导致红心“亮->灭->亮”闪烁
+                lastLikedState = liked
+                pendingLikeValue = liked
+                pendingLikeUntil = SystemClock.uptimeMillis() + 1800L
                 info = "收到喜欢/收藏操作：${if (liked) "点赞" else "取消点赞"} · ${mc.packageName}"
                 BleLink.sendEvent("#ZACK,2")
                 try {
-                    // 1. 尝试匹配播放器在 PlaybackState 中声明的 CustomAction (网易云/QQ音乐/Spotify等)
-                    mc.playbackState?.customActions?.forEach { act ->
+                    var handled = false
+                    // 1. 优先匹配播放器在 PlaybackState 中声明的 CustomAction (命中即停，防止重复 toggle)
+                    val customAct = mc.playbackState?.customActions?.firstOrNull { act ->
                         val a = act.action.lowercase()
                         val n = act.name?.toString()?.lowercase() ?: ""
-                        if (a.contains("like") || a.contains("fav") || a.contains("heart") || a.contains("love") ||
-                            n.contains("like") || n.contains("fav") || n.contains("喜欢") || n.contains("收藏") || n.contains("红心")) {
-                            mc.transportControls.sendCustomAction(act.action, act.extras)
-                            info += " · 动作(${act.name ?: act.action})"
-                        }
+                        a.contains("like") || a.contains("fav") || a.contains("heart") || a.contains("love") ||
+                            n.contains("like") || n.contains("fav") || n.contains("喜欢") || n.contains("收藏") || n.contains("红心")
                     }
-                    // 2. 尝试标准系统 Rating
-                    mc.transportControls.setRating(android.media.Rating.newHeartRating(liked))
-                    mc.transportControls.setRating(android.media.Rating.newThumbRating(liked))
-
-                    // 3. 常见各大播放器内置私有 action
-                    val commonActions = listOf(
-                        "com.netease.cloudmusic.action_like", "action_like", "action_favorite",
-                        "ACTION_FAVORITE", "ACTION_LIKE", "toggle_favorite", "toggle_like", "like", "favorite"
-                    )
-                    for (ca in commonActions) {
-                        try { mc.transportControls.sendCustomAction(ca, null) } catch (_: Exception) {}
+                    if (customAct != null) {
+                        mc.transportControls.sendCustomAction(customAct.action, customAct.extras)
+                        info += " · 动作(${customAct.name ?: customAct.action})"
+                        handled = true
                     }
-                    // 4. 通过 NotificationListenerService 触发通知栏上的“喜欢”动作 (最高保真度)
-                    try {
-                        val sbn = AmapNotifyListener.instance?.activeNotifications?.firstOrNull { it.packageName == mc.packageName }
-                        val notif = sbn?.notification
-                        notif?.actions?.forEach { nAct ->
-                            val t = nAct.title?.toString()?.lowercase() ?: ""
-                            if (t.contains("like") || t.contains("fav") || t.contains("喜欢") || t.contains("收藏") || t.contains("红心")) {
-                                nAct.actionIntent?.send()
-                                info += " · 通知栏动作(${nAct.title})"
-                            }
-                        }
-                    } catch (_: Exception) {}
-                    // 5. 广播兜底 (网易云音乐)
-                    if (mc.packageName == "com.netease.cloudmusic") {
+                    // 2. 次优：通过 NotificationListenerService 触发通知栏上的“喜欢”动作 (高保真且仅触发一次)
+                    if (!handled) {
                         try {
-                            ctx?.sendBroadcast(android.content.Intent("com.netease.cloudmusic.musicpost.like").setPackage("com.netease.cloudmusic"))
+                            val sbn = AmapNotifyListener.instance?.activeNotifications?.firstOrNull { it.packageName == mc.packageName }
+                            val nAct = sbn?.notification?.actions?.firstOrNull { act ->
+                                val t = act.title?.toString()?.lowercase() ?: ""
+                                t.contains("like") || t.contains("fav") || t.contains("喜欢") || t.contains("收藏") || t.contains("红心")
+                            }
+                            if (nAct?.actionIntent != null) {
+                                nAct.actionIntent.send()
+                                info += " · 通知栏动作(${nAct.title})"
+                                handled = true
+                            }
                         } catch (_: Exception) {}
                     }
+                    // 3. 兜底：系统 Rating 与常见播放器私有接口
+                    if (!handled) {
+                        mc.transportControls.setRating(android.media.Rating.newHeartRating(liked))
+                        mc.transportControls.setRating(android.media.Rating.newThumbRating(liked))
+                        if (mc.packageName == "com.netease.cloudmusic") {
+                            try {
+                                ctx?.sendBroadcast(android.content.Intent("com.netease.cloudmusic.musicpost.like").setPackage("com.netease.cloudmusic"))
+                            } catch (_: Exception) {}
+                        } else {
+                            val commonActions = listOf("action_like", "action_favorite", "toggle_favorite", "toggle_like")
+                            for (ca in commonActions) {
+                                try { mc.transportControls.sendCustomAction(ca, null) } catch (_: Exception) {}
+                            }
+                        }
+                    }
                     BleLink.sendEvent("#ZACK,3")
+                    BleLink.send("#MLK,${if (liked) 1 else 0}")
                 } catch (e: Exception) {
                     BleLink.sendEvent("#ZACK,4")
                 }
-                refresh(true)
+                // 延迟轻量同步，避免 0ms 读回旧状态并避免 force 重发整张封面阻塞蓝牙
+                handler.postDelayed({ refresh(false) }, 700)
                 return@post
             }
             if (action == "R") {
@@ -343,15 +366,15 @@ object MusicBridge {
                     if (changed) {
                         info += " · 播放器已响应"
                         BleLink.sendEvent("#ZACK,3")
-                        refresh(true)
-                    } else if (attempt < 5) handler.postDelayed({ check(attempt + 1) }, 300)
+                        refresh(false)
+                    } else if (attempt < 5) handler.postDelayed({ check(attempt + 1) }, 200)
                     else {
                         info += " · 已发送，但未收到播放器状态变化"
                         BleLink.sendEvent("#ZACK,4")
-                        refresh(true)
+                        refresh(false)
                     }
                 }
-                handler.postDelayed({ check(0) }, 300)
+                handler.postDelayed({ check(0) }, 180)
             } catch (e: Exception) {
                 info += " · 控制失败：${e.javaClass.simpleName}"
                 BleLink.sendEvent("#ZACK,4")

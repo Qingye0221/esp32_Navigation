@@ -13,8 +13,9 @@ static inline void drawTranslucentRoundRect(int rx, int ry, int rw, int rh, int 
   const int W = LCD_WIDTH;
   const int H = LCD_HEIGHT;
   int invA = 256 - alpha;
-  uint32_t tintRB = (tintColor & 0xF81F) * alpha;
-  uint32_t tintG  = (tintColor & 0x07E0) * alpha;
+  uint32_t tintR = ((tintColor >> 11) & 0x1F) * alpha;
+  uint32_t tintG = ((tintColor >> 5)  & 0x3F) * alpha;
+  uint32_t tintB = (tintColor & 0x1F)         * alpha;
 
   int y0 = max(0, ry);
   int y1 = min(H - 1, ry + rh - 1);
@@ -38,9 +39,10 @@ static inline void drawTranslucentRoundRect(int rx, int ry, int rw, int rh, int 
     uint16_t *row = &fb[y * W];
     for (int x = x0; x <= x1; x++) {
       uint16_t c = row[x];
-      uint32_t rb = (c & 0xF81F) * invA + tintRB;
-      uint32_t g  = (c & 0x07E0) * invA + tintG;
-      row[x] = (uint16_t)(((rb >> 8) & 0xF81F) | ((g >> 8) & 0x07E0));
+      uint32_t r = (((c >> 11) & 0x1F) * invA + tintR) >> 8;
+      uint32_t g = (((c >> 5)  & 0x3F) * invA + tintG) >> 8;
+      uint32_t b = ((c & 0x1F)         * invA + tintB) >> 8;
+      row[x] = (uint16_t)((r << 11) | (g << 5) | b);
     }
   }
 }
@@ -52,8 +54,9 @@ static inline void drawTranslucentCircle(int cx, int cy, int r, uint16_t tintCol
   const int W = LCD_WIDTH;
   const int H = LCD_HEIGHT;
   int invA = 256 - alpha;
-  uint32_t tintRB = (tintColor & 0xF81F) * alpha;
-  uint32_t tintG  = (tintColor & 0x07E0) * alpha;
+  uint32_t tintR = ((tintColor >> 11) & 0x1F) * alpha;
+  uint32_t tintG = ((tintColor >> 5)  & 0x3F) * alpha;
+  uint32_t tintB = (tintColor & 0x1F)         * alpha;
 
   int y0 = max(0, cy - r);
   int y1 = min(H - 1, cy + r);
@@ -65,9 +68,10 @@ static inline void drawTranslucentCircle(int cx, int cy, int r, uint16_t tintCol
     uint16_t *row = &fb[y * W];
     for (int x = x0; x <= x1; x++) {
       uint16_t c = row[x];
-      uint32_t rb = (c & 0xF81F) * invA + tintRB;
-      uint32_t g  = (c & 0x07E0) * invA + tintG;
-      row[x] = (uint16_t)(((rb >> 8) & 0xF81F) | ((g >> 8) & 0x07E0));
+      uint32_t rr = (((c >> 11) & 0x1F) * invA + tintR) >> 8;
+      uint32_t gg = (((c >> 5)  & 0x3F) * invA + tintG) >> 8;
+      uint32_t bb = ((c & 0x1F)         * invA + tintB) >> 8;
+      row[x] = (uint16_t)((rr << 11) | (gg << 5) | bb);
     }
   }
 }

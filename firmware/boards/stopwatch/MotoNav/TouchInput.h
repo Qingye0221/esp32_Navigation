@@ -57,7 +57,9 @@ static void triggerKeyPrevTrack() {
     musicAck = 1; musicAckUntil = millis() + 2500;
   }
   if (page == 2) {
-    coverFlySpeed = +32;
+    coverSwitchDir = +1;
+    coverSwitchUntil = millis() + 1600;
+    coverFlySpeed = +46;
   }
   CompanionMode::startVibration(120, 45);
   musicDirty = true;
@@ -76,7 +78,9 @@ static void triggerKeyNextTrack() {
     musicAck = 1; musicAckUntil = millis() + 2500;
   }
   if (page == 2) {
-    coverFlySpeed = -32;
+    coverSwitchDir = -1;
+    coverSwitchUntil = millis() + 1600;
+    coverFlySpeed = -46;
   }
   CompanionMode::startVibration(120, 45);
   musicDirty = true;
@@ -406,8 +410,10 @@ void touchPoll() {
       touchVectorToCanvas(vx, vy);
       int curDx = (int)lroundf(vx);
       int curDy = (int)lroundf(vy);
-      if (abs(curDx) > 10 && abs(curDx) > abs(curDy)) {
-        coverSlideDx = constrain(curDx, -180, 180);
+      if (abs(curDx) > 4 && abs(curDx) >= abs(curDy)) {
+        coverSwitchDir = 0;
+        coverFlySpeed = 0;
+        coverSlideDx = constrain(curDx, -220, 220);
         musicDirty = true;
       }
     }
@@ -518,7 +524,7 @@ void touchPoll() {
     else {
       dragMove(touchX1 - touchX0, touchY1 - touchY0, now);
     }
-  } else if (touchDown && now - touchLastSeen > 70) {
+  } else if (touchDown && now - touchLastSeen > 35) {
     touchDown = false;
     unsigned long pressDuration = now - touchHoldAt;
     touchHoldAt = 0;
@@ -591,8 +597,8 @@ void touchPoll() {
       touchVectorToCanvas(vx, vy);
       int dx = (int)lroundf(vx);
       int dy = (int)lroundf(vy);
-      // 1. 明确的左右横向手势切歌 (位移 >= 45 像素，且水平明显大于垂直)
-      if (abs(dx) >= 45 && abs(dx) >= (int)(abs(dy) * 1.2f)) {
+      // 1. 明确的左右横向手势切歌 (位移 >= 40 像素，且水平明显大于垂直)
+      if (abs(dx) >= 40 && abs(dx) >= (int)(abs(dy) * 1.15f)) {
         coverPendingSingleTap = false;
         lastCoverTapAt = 0;
         if (dx < 0) {
@@ -602,9 +608,10 @@ void touchPoll() {
         }
       }
       // 2. 原地轻触判定 (短按点击或位移极小，绝对优先作为点击播放/暂停，绝不误切歌)
-      else if ((pressDuration >= 20 && pressDuration < 450) || (abs(dx) <= 35 && abs(dy) <= 35)) {
+      else if ((pressDuration >= 15 && pressDuration < 400 && abs(dx) < 35 && abs(dy) < 35) || (abs(dx) <= 24 && abs(dy) <= 24)) {
         coverSlideDx = 0;
         coverFlySpeed = 0;
+        coverSwitchDir = 0;
         float tdx = touchX0 - CX, tdy = touchY0 - CX;
         touchVectorToCanvas(tdx, tdy);
         int cx0 = (int)lroundf(CX + tdx);
@@ -613,28 +620,36 @@ void touchPoll() {
         int ldx = cx0 - 306, ldy = cy0 - 224;
 
         if (ldx * ldx + ldy * ldy <= 44 * 44) {
-          // 点击封面右下角：切换 Like / Dislike (增大热区半径至 44px，触控灵敏随手可点)
+          // 点击封面右下角：进入等待手机端同步 Like 状态（红色动态围绕描边，待手机确认后点亮）
           coverPendingSingleTap = false;
           lastCoverTapAt = 0;
-          musicLiked = !musicLiked;
-          pendingEvt = String("T,M,L,") + (musicLiked ? "1" : "0");
-          musicAck = 1; musicAckUntil = now + 2500;
-          CompanionMode::startVibration(120, 40);
-          musicDirty = true;
+          if (!musicLikePending) {
+            musicLikeTarget = !musicLiked;
+            musicLikePending = true;
+            musicLikePendingUntil = now + 3500;
+            pendingEvt = String("T,M,L,") + (musicLikeTarget ? "1" : "0");
+            musicAck = 1; musicAckUntil = now + 2500;
+            CompanionMode::startVibration(120, 40);
+            musicDirty = true;
+          }
         } else {
           // 封面中心主体：双击 vs 单击判定播放/暂停
           unsigned long dt = (lastCoverTapAt > 0) ? (now - lastCoverTapAt) : 99999UL;
-          if (dt < 140) {
-            // 物理抬手抖动或电容屏脱离瞬态毛刺 (< 140ms)：直接过滤丢弃！维持原单击定时器正常判定
-          } else if (dt <= 360) {
-            // 真正的人类双击 (两次敲击间隔在 140ms ~ 360ms 之间)：触发 Like / Dislike
+          if (dt < 120) {
+            // 物理抬手抖动或电容屏脱离瞬态毛刺 (< 120ms)：直接过滤丢弃
+          } else if (dt <= 280) {
+            // 真正的人类双击 (120ms ~ 280ms)：进入等待手机端同步 Like 状态
             coverPendingSingleTap = false;
             lastCoverTapAt = 0;
-            musicLiked = !musicLiked;
-            pendingEvt = String("T,M,L,") + (musicLiked ? "1" : "0");
-            musicAck = 1; musicAckUntil = now + 2500;
-            CompanionMode::startVibration(150, 45);
-            musicDirty = true;
+            if (!musicLikePending) {
+              musicLikeTarget = !musicLiked;
+              musicLikePending = true;
+              musicLikePendingUntil = now + 3500;
+              pendingEvt = String("T,M,L,") + (musicLikeTarget ? "1" : "0");
+              musicAck = 1; musicAckUntil = now + 2500;
+              CompanionMode::startVibration(150, 45);
+              musicDirty = true;
+            }
           } else {
             // 第一次轻触：开启延迟确认，等待是否会有第二次敲击
             coverPendingSingleTap = true;
@@ -645,7 +660,8 @@ void touchPoll() {
       // 3. 拖拽了但不够切歌阈值：弹性回弹原位
       else {
         if (coverSlideDx != 0) {
-          coverFlySpeed = (coverSlideDx > 0) ? -20 : +20;
+          coverSwitchDir = 0;
+          coverFlySpeed = (coverSlideDx > 0) ? -22 : +22;
           musicDirty = true;
         }
       }

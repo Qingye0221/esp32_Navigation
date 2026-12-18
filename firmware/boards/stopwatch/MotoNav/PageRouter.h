@@ -281,11 +281,18 @@ void musicTick() {
   }
   if (page != 2 || callOn || pairOn || sliding) return;
 
-  // 歌词平滑向上翻滚缓动插值
-  if (musicLyricsView && fabsf(lyricScrollOffset) > 0.1f) {
-    lyricScrollOffset *= 0.68f;
-    if (fabsf(lyricScrollOffset) < 0.3f) lyricScrollOffset = 0.0f;
-    musicDirty = true;
+  // 歌词平滑向上翻滚缓动插值 + 超长歌词跑马灯驱动
+  static unsigned long lastLyricMarqueeTick = 0;
+  if (musicLyricsView) {
+    if (fabsf(lyricScrollOffset) > 0.1f) {
+      lyricScrollOffset *= 0.68f;
+      if (fabsf(lyricScrollOffset) < 0.3f) lyricScrollOffset = 0.0f;
+      musicDirty = true;
+    }
+    if (imgs[12].show && imgs[12].showW > 420 && millis() - lastLyricMarqueeTick >= 40) {
+      lastLyricMarqueeTick = millis();
+      musicDirty = true;
+    }
   }
 
   static unsigned long lastMusicSecTick = 0;
@@ -293,34 +300,47 @@ void musicTick() {
     lastMusicSecTick = millis();
     musicDirty = true;
   }
-  // 封面切歌离开动画帧驱动 (每 20ms 一帧，滑动离开屏幕)
+  // 封面切歌离开/滑入/回弹动画帧驱动 (每 16ms 一帧，杜绝飞出后旧封面闪回原位)
   static unsigned long lastCoverAnimTick = 0;
-  if (coverFlySpeed != 0 && millis() - lastCoverAnimTick >= 20) {
-    lastCoverAnimTick = millis();
-    coverSlideDx += coverFlySpeed;
-    if (coverFlySpeed < 0 && coverSlideDx <= -220) {
-      // 向左离开完成
-      coverFlySpeed = 0;
-      coverSlideDx = 0;
-    } else if (coverFlySpeed > 0 && coverSlideDx >= 220) {
-      // 向右离开完成
-      coverFlySpeed = 0;
-      coverSlideDx = 0;
-    } else if (abs(coverFlySpeed) < 30) {
-      // 只有在主动回弹模式 (coverFlySpeed = +/-20) 时才判断回弹归位
-      if ((coverFlySpeed < 0 && coverSlideDx <= 0) || (coverFlySpeed > 0 && coverSlideDx >= 0)) {
+  unsigned long animNow = millis();
+  if (coverFlySpeed != 0 && animNow - lastCoverAnimTick >= 16) {
+    lastCoverAnimTick = animNow;
+    if (coverSwitchDir != 0) {
+      // 切歌飞出阶段：加速飞出至屏幕外 (|dx| >= 320)，立刻清空旧封面状态（宁愿留空显示黑胶底座，绝不让旧封面滑回）
+      coverSlideDx += coverFlySpeed;
+      if ((coverFlySpeed < 0 && coverSlideDx <= -320) || (coverFlySpeed > 0 && coverSlideDx >= 320)) {
+        coverSlideDx = (coverFlySpeed < 0) ? -320 : +320;
+        coverFlySpeed = 0;
+        coverValid = false;
+        coverW = 0;
+        coverH = 0;
+        coverBgDirty = true;
+      }
+    } else {
+      // 新封面滑入或未达阈值回弹阶段：丝滑指数缓动归位到 0
+      int step = (int)lroundf(-coverSlideDx * 0.32f);
+      if (step == 0) step = (coverSlideDx > 0) ? -1 : 1;
+      coverSlideDx += step;
+      if (abs(coverSlideDx) <= 2) {
         coverSlideDx = 0;
         coverFlySpeed = 0;
       }
     }
     musicDirty = true;
+  } else if (coverSwitchDir != 0 && coverFlySpeed == 0 && coverSwitchUntil && (int32_t)(animNow - coverSwitchUntil) >= 0) {
+    // 兜底超时：若 1.6s 仍未收到新封面（如歌曲无封面），从对侧优雅滑入回位
+    coverSlideDx = (coverSwitchDir < 0) ? +260 : -260;
+    coverFlySpeed = (coverSwitchDir < 0) ? -28 : +28;
+    coverSwitchDir = 0;
+    coverSwitchUntil = 0;
+    musicDirty = true;
   }
 
-  if (coverPendingSingleTap && (long)(millis() - lastCoverTapAt) > 300) {
+  if (coverPendingSingleTap && (long)(millis() - lastCoverTapAt) > 220) {
     coverPendingSingleTap = false;
     lastCoverTapAt = 0;
     static unsigned long lastPlayPauseSentAt = 0;
-    if (millis() - lastPlayPauseSentAt >= 500) {
+    if (millis() - lastPlayPauseSentAt >= 350) {
       lastPlayPauseSentAt = millis();
       if (hidMusicMode) {
         if (!hidMediaReady() && !appleMedia.controlReady(1)) {
@@ -330,7 +350,9 @@ void musicTick() {
         }
       } else {
         pendingEvt = "T,M,T,0,0,1";
-        // 状态完全由手机 #Z 真实上报驱动，固件不进行伪反转，避免双向打架
+        // 乐观即时翻转播放/暂停图标 + 1.4s 保护期，消除视觉延迟且防旧状态打架
+        musicPlaying = !musicPlaying;
+        musicPlayLockUntil = millis() + 1400;
         musicAck = 1; musicAckUntil = millis() + 2500;
       }
       CompanionMode::startVibration(80, 30);
@@ -342,6 +364,17 @@ void musicTick() {
   if (lastVolShowing != nowVolShowing) {
     lastVolShowing = nowVolShowing;
     musicDirty = true;
+  }
+  static unsigned long lastLikeAnimTick = 0;
+  if (musicLikePending) {
+    if ((int32_t)(millis() - musicLikePendingUntil) >= 0) {
+      musicLikePending = false;
+      musicLikePendingUntil = 0;
+      musicDirty = true;
+    } else if (millis() - lastLikeAnimTick >= 33) {
+      lastLikeAnimTick = millis();
+      musicDirty = true;
+    }
   }
   if (musicDirty) { musicDirty = false; drawMusic(); }
 }

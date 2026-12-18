@@ -274,7 +274,7 @@ void drawTextImgLyricScroll(int slot, int y0, uint8_t tint, int maxVisibleW = 41
   uint32_t scrollDurationMs = (uint32_t)((overflow / SPEED_PX_PER_S) * 1000.0f);
   uint32_t totalCycleMs = PAUSE_MS + scrollDurationMs + PAUSE_MS + 600;
 
-  uint32_t cycleTime = millis() % totalCycleMs;
+  uint32_t cycleTime = (millis() - lyricScrollStartMs) % totalCycleMs;
   int scrollX = 0;
   if (cycleTime < PAUSE_MS) {
     scrollX = 0;
@@ -315,7 +315,7 @@ void handleBitmap(const uint8_t *d, int n) {
     im.showW = 0; im.showH = 0; im.recvId = -1;
     navDirty = true;
     if (slot == 3 || slot == 4) wxDirty = true;
-    if (slot == 5 || slot == 6 || slot == 12 || slot == 13 || slot == 14) musicDirty = true;
+    if (slot == 5 || slot == 6 || (slot >= 12 && slot <= 16)) musicDirty = true;
     return;
   }
   if (slot == 12 && appleMedia.available && (!musicLyrics || !hidMusicMode ||
@@ -336,7 +336,7 @@ void handleBitmap(const uint8_t *d, int n) {
     im.recvId = -1;
     navDirty = true;
     if (slot == 3 || slot == 4) wxDirty = true;
-    if (slot == 5 || slot == 6 || slot == 12 || slot == 13 || slot == 14) {
+    if (slot == 5 || slot == 6 || (slot >= 12 && slot <= 16)) {
       if (slot == 12 && im.showW > 0) {
         lyricScrollOffset = 34.0f; // 收到新的一句歌词，触发自下而上的平滑翻滚动效
         lyricScrollStartMs = millis();
