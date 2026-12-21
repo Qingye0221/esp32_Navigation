@@ -526,6 +526,28 @@ static void drawHomeBattery() {
   }
 }
 
+// 时钟数字跳动修正：每个字符按固定槽位绘制，避免 1 与 0/8 等字宽不同导致整串左右跳动
+static inline void drawClockGlyphFixed(char c, int slotLeft, int slotW, int topY) {
+  uint8_t u = (uint8_t)c;
+  int idx = (u >= 0x20 && u <= 0x7E) ? (int)(u - 0x20) : 0;
+  const SmoothGlyph &g = SF76.glyphs[idx];
+  if (g.w == 0) return;
+  char one[2] = {c, 0};
+  // 按字形实际像素宽度居中，而不是按 xAdv 居中，进一步消除“1”偏左的细微软移
+  int penX = slotLeft + (slotW - (int)g.w) / 2 - g.xOff;
+  smoothDrawTextOutlined(SF76, one, penX, topY, C_WHITE, C_BLACK, 0, 0, 2);
+}
+
+static inline void drawClockFixed(const char *s, int cx, int topY) {
+  const int digitSlot = 50;   // SF76 数字最大 xAdv（'4'）留 2px 余量
+  const int colonSlot = 28;   // 冒号固定槽位，仅用于占位，不随数字变化
+  int left = cx - (6 * digitSlot + 2 * colonSlot) / 2;
+  for (int i = 0; i < 8; i++) {
+    int w = (s[i] == ':') ? colonSlot : digitSlot;
+    drawClockGlyphFixed(s[i], left, w, topY);
+    left += w;
+  }
+}
 
 // 待机主页面完整重绘
 void drawWaiting(int st) {
@@ -573,9 +595,9 @@ void drawWaiting(int st) {
   int wday = tmv ? tmv->tm_wday  : 2;
   char clockBuf[16];
   snprintf(clockBuf, sizeof(clockBuf), "%02d:%02d:%02d", hour, min, sec);
-  smoothDrawTextOutlined(SF76, clockBuf, CX, 92, C_WHITE, C_BLACK, 1, 0, 2);
+  drawClockFixed(clockBuf, CX, 92);
 
-  // 5. 白框胶囊日期 "TUE  11/24"（白字黑描边，透出壁纸橙色；星期与日期之间留明显间隔）
+  // 5. 无框日期 "TUE  11/24"（白字黑描边，透出壁纸橙色；星期与日期之间留明显间隔）
   const char *wdayStr = getWdayStr(wday);
   char dateNumBuf[16];
   snprintf(dateNumBuf, sizeof(dateNumBuf), "%02d/%02d", mon, mday);
@@ -584,7 +606,6 @@ void drawWaiting(int st) {
   int nw = smoothMeasureWidth(SF22, dateNumBuf, false);
   int dw = ww + dateGap + nw;
   int dateLeft = CX - dw / 2;
-  gfx->drawRoundRect(dateLeft - 14, 172, dw + 28, 34, 16, C_WHITE);
   smoothDrawTextOutlined(SF22, wdayStr, dateLeft + ww / 2, 178, C_WHITE, C_BLACK, 1, 0, 1);
   smoothDrawTextOutlined(SF22, dateNumBuf, dateLeft + ww + dateGap + nw / 2, 178, C_WHITE, C_BLACK, 1, 0, 1);
 
