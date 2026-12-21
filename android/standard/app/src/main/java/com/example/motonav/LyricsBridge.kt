@@ -39,6 +39,7 @@ object LyricsBridge {
     private var basePosMs = 0L
     private var baseTimeMs = 0L
     private var lastCueIdx = -2
+    private var lyricLineActive = false
     @Volatile private var fetchSeq = 0
 
     private val ticker = object : Runnable {
@@ -166,6 +167,13 @@ object LyricsBridge {
         return img
     }
 
+    /** 通知音乐桥接：普通播放页当前是否有歌词行（槽 12）在显示，用于切换槽 6 文案 */
+    private fun setLyricLineActive(active: Boolean) {
+        if (lyricLineActive == active) return
+        lyricLineActive = active
+        MusicBridge.setLyricLineActive(active)
+    }
+
     private fun dispatchLyrics(curIdx: Int) {
         try {
             val prev2Text = if (curIdx > 1 && curIdx - 2 < activeCues.size) activeCues[curIdx - 2].text else ""
@@ -177,6 +185,7 @@ object LyricsBridge {
             // 槽位 12：当前在唱高亮放大聚焦行 (支持圆屏跑马灯滚动，同时确保字节数不越界)
             val curImg = renderLyricSafe(curText.take(100), 620, 36f, 24f)
             BleLink.sendImage(12, curImg?.w ?: 0, curImg?.h ?: 0, curImg?.data ?: byteArrayOf())
+            setLyricLineActive(curImg != null)
 
             // 槽位 13：上一句歌词
             val prevImg = renderLyricSafe(prevText.take(60), 340, 26f, 18f)
@@ -204,6 +213,8 @@ object LyricsBridge {
 
             val curImg = renderLyricSafe(curText.take(100), 620, 36f, 24f)
             BleLink.sendImage(12, curImg?.w ?: 0, curImg?.h ?: 0, curImg?.data ?: byteArrayOf())
+            // 车载蓝牙歌词模式下 Title 本身就是歌词行，槽 6 保持歌手，避免与槽 12 重复显示歌词
+            setLyricLineActive(false)
 
             val prevImg = renderLyricSafe(prevText.take(60), 340, 26f, 18f)
             BleLink.sendImage(13, prevImg?.w ?: 0, prevImg?.h ?: 0, prevImg?.data ?: byteArrayOf())
@@ -217,6 +228,7 @@ object LyricsBridge {
     }
 
     private fun clearScreenLyrics() {
+        setLyricLineActive(false)
         try {
             BleLink.sendImage(12, 0, 0, byteArrayOf())
             BleLink.sendImage(13, 0, 0, byteArrayOf())

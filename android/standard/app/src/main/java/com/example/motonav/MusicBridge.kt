@@ -17,7 +17,12 @@ object MusicBridge {
     private var ctx: Context? = null
     private var controllers = emptyList<MediaController>()
     private var current: MediaController? = null
-    private var lastText = ""
+    private var lastSlot5 = ""
+    private var lastSlot6 = ""
+    private var lastTitle = ""
+    private var lastArtist = ""
+    private var hasMeta = false
+    @Volatile private var lyricLineActive = false
     private var lastState = ""
     @Volatile var info = "等待圆屏音乐操作"
     private var operation = 0
@@ -53,6 +58,37 @@ object MusicBridge {
         }
         publish(force)
     }
+    private fun subtitleText(title: String, artist: String): String {
+        if (!lyricLineActive) return artist
+        return if (artist.isNotBlank()) "$title - $artist" else title
+    }
+    private fun sendMusicText(slot: Int, text: String) {
+        val image = TextImage.render(text.take(200), 360, if (slot == 5) 32f else 24f)
+        BleLink.sendImage(slot, image?.w ?: 0, image?.h ?: 0, image?.data ?: byteArrayOf())
+    }
+    private fun publishMusicText(force: Boolean = false) {
+        if (!hasMeta) return
+        // 槽 5 保留歌名（全屏歌词页标题 / 普通页无歌词时回退）；槽 6 在有歌词行时改为「歌名 - 歌手」
+        if (force || lastSlot5 != lastTitle) {
+            lastSlot5 = lastTitle
+            sendMusicText(5, lastTitle)
+        }
+        val sub = subtitleText(lastTitle, lastArtist)
+        if (force || lastSlot6 != sub) {
+            lastSlot6 = sub
+            sendMusicText(6, sub)
+        }
+    }
+    /** 歌词桥接通知：普通播放页当前是否显示歌词行，用于切换槽 6 为「歌名 - 歌手」或回退歌手 */
+    fun setLyricLineActive(active: Boolean) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post { setLyricLineActive(active) }
+            return
+        }
+        if (lyricLineActive == active) return
+        lyricLineActive = active
+        publishMusicText(false)
+    }
     private fun publish(force: Boolean = false) {
         val c = ctx ?: return
         current = controllers.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
@@ -74,15 +110,12 @@ object MusicBridge {
         val posSec = if (posMs >= 0) (posMs / 1000).toInt() else 0
         val album = meta?.getString(MediaMetadata.METADATA_KEY_ALBUM) ?: ""
         val mediaId = meta?.getString(MediaMetadata.METADATA_KEY_MEDIA_ID) ?: ""
+        lastTitle = title
+        lastArtist = artist
+        hasMeta = true
         LyricsBridge.update(title, artist, durSec, posMs, playing, album, mediaId)
         val status = "#Z,${if (mc != null) 1 else 0},${if (playing) 1 else 0},$mask,$durSec,$posSec"
-        if (force || lastText != "$title\n$artist") {
-            lastText = "$title\n$artist"
-            for ((slot, text) in listOf(5 to title, 6 to artist)) {
-                val image = TextImage.render(text.take(200), 360, if (slot == 5) 32f else 24f)
-                BleLink.sendImage(slot, image?.w ?: 0, image?.h ?: 0, image?.data ?: byteArrayOf())
-            }
-        }
+        publishMusicText(force)
         syncCover(mc, meta, c, force)
         val isLiked = detectLiked(mc, meta)
         val nowUptime = SystemClock.uptimeMillis()

@@ -283,16 +283,15 @@ void musicTick() {
 
   // 歌词平滑向上翻滚缓动插值 + 超长歌词跑马灯驱动
   static unsigned long lastLyricMarqueeTick = 0;
-  if (musicLyricsView) {
-    if (fabsf(lyricScrollOffset) > 0.1f) {
-      lyricScrollOffset *= 0.68f;
-      if (fabsf(lyricScrollOffset) < 0.3f) lyricScrollOffset = 0.0f;
-      musicDirty = true;
-    }
-    if (imgs[12].show && imgs[12].showW > 420 && millis() - lastLyricMarqueeTick >= 40) {
-      lastLyricMarqueeTick = millis();
-      musicDirty = true;
-    }
+  if (musicLyricsView && fabsf(lyricScrollOffset) > 0.1f) {
+    lyricScrollOffset *= 0.68f;
+    if (fabsf(lyricScrollOffset) < 0.3f) lyricScrollOffset = 0.0f;
+    musicDirty = true;
+  }
+  // 普通播放页当前歌词行（槽 12）同样驱动长句跑马灯滚动（全屏歌词页共用）
+  if (imgs[12].show && imgs[12].showW > 420 && millis() - lastLyricMarqueeTick >= 40) {
+    lastLyricMarqueeTick = millis();
+    musicDirty = true;
   }
 
   static unsigned long lastMusicSecTick = 0;

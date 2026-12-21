@@ -515,8 +515,13 @@ void drawMusic() {
   if (hidMusicMode && linked && !appleMedia.available) {
     printCentered("PHONE MEDIA KEYS", CX, 324, 2, C_WHITE);
     printCentered("OPEN MUSIC APP ON PHONE", CX, 356, 2, C_GREY);
-  } else if (linked || (musicHave && imgs[5].showW > 0)) {
-    drawTextImg(5, 322, 0xFF);
+  } else if (linked || (musicHave && imgs[5].showW > 0) || (imgs[12].show && imgs[12].showW > 0)) {
+    // 普通播放页：有当前歌词行（槽 12）时优先显示并支持长句跑马灯，无歌词回退歌名（槽 5）
+    if (imgs[12].show && imgs[12].showW > 0) {
+      drawTextImgLyricScroll(12, 312, 0xFF, 420);
+    } else {
+      drawTextImg(5, 322, 0xFF);
+    }
     drawTextImg(6, 356, 0xBB);
   } else {
     printCentered("PHONE OFFLINE", CX, 336, 2, C_GREY);
