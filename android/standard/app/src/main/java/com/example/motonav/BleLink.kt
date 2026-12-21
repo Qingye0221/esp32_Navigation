@@ -189,6 +189,7 @@ object BleLink {
     fun startAuto(context: Context) {
         appContext = context.applicationContext
         registerBondWatch(context.applicationContext)
+        registerBatteryWatch(context.applicationContext)
         if (auto) return
         auto = true
         handler.removeCallbacks(heartbeat)
@@ -198,6 +199,7 @@ object BleLink {
 
     fun stopAuto() {
         auto = false
+        unregisterBatteryWatch()
         handler.removeCallbacksAndMessages(null)
         stopScan()
         closeCurrent()
@@ -697,6 +699,32 @@ object BleLink {
             }
         } catch (_: Throwable) {}
         return Pair(s1, s2)
+    }
+
+    // 手机电量变化时立即同步（系统电量广播），避免最长 10 分钟才更新一次
+    private var batteryWatchOn = false
+    private val batteryWatch = object : BroadcastReceiver() {
+        override fun onReceive(c: Context?, i: Intent?) {
+            if (!ready) return
+            if (now() - lastPhoneStatusSyncAt < 1500) return   // 轻微节流
+            syncPhoneStatus(true)
+        }
+    }
+
+    private fun registerBatteryWatch(c: Context) {
+        if (batteryWatchOn) return
+        batteryWatchOn = true
+        try {
+            val f = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+            if (Build.VERSION.SDK_INT >= 33) c.registerReceiver(batteryWatch, f, Context.RECEIVER_EXPORTED)
+            else c.registerReceiver(batteryWatch, f)
+        } catch (_: Exception) { batteryWatchOn = false }
+    }
+
+    private fun unregisterBatteryWatch() {
+        if (!batteryWatchOn) return
+        batteryWatchOn = false
+        try { appContext?.unregisterReceiver(batteryWatch) } catch (_: Exception) {}
     }
 
     /** 同步手机电量、充电状态及蜂窝信号强度给圆屏。连接就绪时发一次，之后每 10 分钟同步一次。 */

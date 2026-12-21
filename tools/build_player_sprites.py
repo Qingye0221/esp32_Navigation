@@ -26,6 +26,13 @@ CAR_TAIL = (225, 52, 58, 255)
 CAR_BRAKE = (255, 42, 42, 255)
 CAR_BRAKE_GLOW = (255, 110, 80, 180)
 CAR_HEADLIGHT = (255, 248, 195, 255)
+# 红色车身（原白色车身改为小红车；车身、阴影、高光分三层色）
+CAR_BODY = (226, 54, 62, 255)
+CAR_BODY_SHADE = (176, 34, 45, 255)
+CAR_BODY_HI = (248, 108, 104, 255)
+CAR_BODY_ACCEL = (240, 78, 80, 255)
+CAR_BODY_BRAKE = (196, 42, 54, 255)
+CAR_TAIL_LIGHT = (112, 14, 26, 255)
 
 TIRE = (28, 30, 38, 255)
 TIRE_HI = (78, 84, 98, 255)
@@ -113,15 +120,15 @@ def draw_car(state="idle"):
         shift_y = 0
 
     d.rounded_rectangle([cx - w_half - 6, y_top + 6, cx + w_half + 6, y_bot + 10], radius=24, fill=SHADOW)
-    d.rounded_rectangle([cx - w_half - 9, cy - 22 + shift_y, cx - w_half + 2, cy - 10 + shift_y], radius=4, fill=CAR_SHADE)
-    d.rounded_rectangle([cx + w_half - 2, cy - 22 + shift_y, cx + w_half + 9, cy - 10 + shift_y], radius=4, fill=CAR_SHADE)
-    d.rounded_rectangle([cx - w_half, y_top, cx + w_half, y_bot], radius=20, fill=CAR_SHADE)
-    d.rounded_rectangle([cx - w_half + 3, y_top + 3, cx + w_half - 3, y_bot - 6], radius=18, fill=WHITE)
+    d.rounded_rectangle([cx - w_half - 9, cy - 22 + shift_y, cx - w_half + 2, cy - 10 + shift_y], radius=4, fill=CAR_BODY_SHADE)
+    d.rounded_rectangle([cx + w_half - 2, cy - 22 + shift_y, cx + w_half + 9, cy - 10 + shift_y], radius=4, fill=CAR_BODY_SHADE)
+    d.rounded_rectangle([cx - w_half, y_top, cx + w_half, y_bot], radius=20, fill=CAR_BODY_SHADE)
+    d.rounded_rectangle([cx - w_half + 3, y_top + 3, cx + w_half - 3, y_bot - 6], radius=18, fill=CAR_BODY)
 
     if state == "accel":
-        d.rounded_rectangle([cx - w_half + 9, y_top + 7, cx + w_half - 9, y_top + 38], radius=10, fill=(255, 255, 255, 255))
+        d.rounded_rectangle([cx - w_half + 9, y_top + 7, cx + w_half - 9, y_top + 38], radius=10, fill=CAR_BODY_ACCEL)
     elif state == "brake":
-        d.rounded_rectangle([cx - w_half + 9, y_top + 6, cx + w_half - 9, y_top + 32], radius=10, fill=(224, 232, 242, 255))
+        d.rounded_rectangle([cx - w_half + 9, y_top + 6, cx + w_half - 9, y_top + 32], radius=10, fill=CAR_BODY_BRAKE)
 
     d.rounded_rectangle([cx - w_half + 7, y_top + 4, cx - w_half + 18, y_top + 13], radius=4, fill=CAR_HEADLIGHT)
     d.rounded_rectangle([cx + w_half - 18, y_top + 4, cx + w_half - 7, y_top + 13], radius=4, fill=CAR_HEADLIGHT)
@@ -133,8 +140,8 @@ def draw_car(state="idle"):
 
     roof_top = ws_bot + 2
     roof_bot = roof_top + 38
-    d.rounded_rectangle([cx - 21, roof_top, cx + 21, roof_bot], radius=9, fill=WHITE)
-    d.rounded_rectangle([cx - 17, roof_top + 5, cx + 17, roof_bot - 5], radius=6, fill=(235, 240, 248, 255))
+    d.rounded_rectangle([cx - 21, roof_top, cx + 21, roof_bot], radius=9, fill=CAR_BODY)
+    d.rounded_rectangle([cx - 17, roof_top + 5, cx + 17, roof_bot - 5], radius=6, fill=CAR_BODY_HI)
 
     rw_top = roof_bot + 2
     rw_bot = min(y_bot - 16, rw_top + 20)
@@ -146,8 +153,8 @@ def draw_car(state="idle"):
         d.rounded_rectangle([cx - w_half + 7, y_bot - 14, cx - 12, y_bot - 5], radius=4, fill=CAR_BRAKE)
         d.rounded_rectangle([cx + 12, y_bot - 14, cx + w_half - 7, y_bot - 5], radius=4, fill=CAR_BRAKE)
     else:
-        d.rounded_rectangle([cx - w_half + 8, y_bot - 13, cx - 14, y_bot - 6], radius=3, fill=CAR_TAIL)
-        d.rounded_rectangle([cx + 14, y_bot - 13, cx + w_half - 8, y_bot - 6], radius=3, fill=CAR_TAIL)
+        d.rounded_rectangle([cx - w_half + 8, y_bot - 13, cx - 14, y_bot - 6], radius=3, fill=CAR_TAIL_LIGHT)
+        d.rounded_rectangle([cx + 14, y_bot - 13, cx + w_half - 8, y_bot - 6], radius=3, fill=CAR_TAIL_LIGHT)
 
     return add_outline(im, radius=5)
 

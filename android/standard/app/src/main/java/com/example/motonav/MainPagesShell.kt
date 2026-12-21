@@ -19,15 +19,15 @@ import androidx.core.view.WindowInsetsCompat
 import kotlin.math.cos
 import kotlin.math.sin
 
-/** Three independent, lazily created pages; bottom navigation never scrolls away. */
+/** Four independent, lazily created pages; bottom navigation never scrolls away. */
 class MainPagesShell(private val activity:AppCompatActivity, saved:Bundle?,
                      private val build:(Int)->View, private val onSelected:(Int)->Unit):LinearLayout(activity) {
     private val S=NavStyle
     private fun dp(v:Int)=S.dpi(activity,v)
-    private val titles=listOf("导航","圆屏设置","导航设置")
+    private val titles=listOf("导航","轨迹","圆屏","设置")
     private val host=FrameLayout(activity)
-    private val pages=arrayOfNulls<ScrollView>(3)
-    private val restoreY=saved?.getIntArray("main_page_scroll")?.takeIf{it.size==3} ?: IntArray(3)
+    private val pages=arrayOfNulls<ScrollView>(4)
+    private val restoreY=saved?.getIntArray("main_page_scroll")?.takeIf{it.size==4} ?: IntArray(4)
     private val tabs=ArrayList<LinearLayout>()
     private val icons=ArrayList<PageIcon>()
     private val labels=ArrayList<TextView>()
@@ -69,7 +69,7 @@ class MainPagesShell(private val activity:AppCompatActivity, saved:Bundle?,
     }
 
     fun showPage(index:Int) {
-        if(index !in 0..2)return
+        if(index !in 0..3)return
         pages[selectedPage]?.visibility=GONE
         selectedPage=index
         val page=pages[index] ?: ScrollView(activity).apply {
@@ -91,7 +91,7 @@ class MainPagesShell(private val activity:AppCompatActivity, saved:Bundle?,
 
     fun save(out:Bundle) {
         out.putInt("main_page_selected",selectedPage)
-        out.putIntArray("main_page_scroll",IntArray(3){pages[it]?.scrollY ?: restoreY[it]})
+        out.putIntArray("main_page_scroll",IntArray(4){pages[it]?.scrollY ?: restoreY[it]})
     }
 
     private inner class PageIcon(private val index:Int):View(activity) {
@@ -112,11 +112,19 @@ class MainPagesShell(private val activity:AppCompatActivity, saved:Bundle?,
                     },paint)
                     line(12f,3f,12f,5f)
                 }
-                1->{ // 圆屏设置：圆屏硬件 + 齿轮
+                1->{ // 轨迹：出发地 → 折线路径 → 目的地
+                    canvas.drawCircle(5f,18f,2.2f,paint)
+                    canvas.drawCircle(19f,6f,2.2f,paint)
+                    canvas.drawPath(Path().apply{
+                        moveTo(5f,18f);quadTo(9f,16f,11f,12f);quadTo(13f,8f,17f,6.5f)
+                    },paint)
+                    canvas.drawCircle(11f,12f,1.6f,paint)
+                }
+                2->{ // 圆屏：圆屏硬件 + 齿轮
                     canvas.drawCircle(12f,12f,6.5f,paint);canvas.drawCircle(12f,12f,2.5f,paint)
                     repeat(8){val a=it*Math.PI/4;line((12+6.5*cos(a)).toFloat(),(12+6.5*sin(a)).toFloat(),(12+9*cos(a)).toFloat(),(12+9*sin(a)).toFloat())}
                 }
-                2->{ // 导航设置：控制滑块/参数设置
+                3->{ // 设置：控制滑块/参数设置
                     line(4f,7f,20f,7f);line(4f,12f,20f,12f);line(4f,17f,20f,17f)
                     canvas.drawCircle(8f,7f,2.2f,paint)
                     canvas.drawCircle(16f,12f,2.2f,paint)

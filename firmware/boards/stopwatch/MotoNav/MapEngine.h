@@ -990,6 +990,7 @@ static inline uint16_t viceJoinColor(uint16_t color, int x, int y, int qx, int q
       (((g + 32768) >> 16) << 5) | ((b + 32768) >> 16));
 }
 
+__attribute__((optimize("O3")))
 void rasterViceRows(int y0, int y1, int step) {
   uint16_t *fb = RM.fb;
   const uint16_t *pal = RM.pal;
@@ -1963,6 +1964,26 @@ static inline void viceBlendPixel(uint16_t *row, int x, uint16_t color, float co
   row[x] = alpha >= 256 ? color : blendF(row[x], color, alpha);
 }
 
+// 行内纯色快速填充：32 位成对写，避免 gfx->drawFastHLine 的逐像素 16 位写与虚函数开销
+static inline __attribute__((optimize("O3"))) void fbClear(uint16_t *fb, uint16_t c) {
+  if (!fb) return;
+  uint32_t v = ((uint32_t)c << 16) | (uint32_t)c;
+  uint32_t *p = (uint32_t *)fb;
+  int n = (LCD_WIDTH * LCD_HEIGHT) / 2;
+  for (int i = 0; i < n; i++) p[i] = v;
+}
+
+static inline __attribute__((always_inline)) void fbFillSpan(uint16_t *row, int x0, int x1, uint16_t color) {
+  if (x0 > x1) return;
+  uint16_t *p = row + x0;
+  int n = x1 - x0 + 1;
+  if (((uintptr_t)p & 2u) && n > 0) { *p++ = color; n--; }
+  uint32_t v = ((uint32_t)color << 16) | (uint32_t)color;
+  uint32_t *p32 = (uint32_t *)p;
+  while (n >= 2) { *p32++ = v; n -= 2; }
+  if (n) *(uint16_t *)p32 = color;
+}
+
 __attribute__((optimize("O3")))
 void viceAAQuad(const float *px, const float *py, uint16_t color) {
   VicePlane plane[4];
@@ -2005,7 +2026,7 @@ void viceAAQuad(const float *px, const float *py, uint16_t color) {
     uint16_t *row = fb + y * LCD_WIDTH;
     for (int x = xa; x <= xb;) {
       if (x == ia && ia <= ib) {
-        gfx->drawFastHLine(x, y, ib - ia + 1, color);
+        fbFillSpan(row, x, ib, color);
         x = ib + 1; continue;
       }
       float sx = x + 0.5f;
@@ -2042,7 +2063,7 @@ void viceAACircle(float cx, float cy, float radius, uint16_t color) {
     uint16_t *row = fb + y * LCD_WIDTH;
     for (int x = xa; x <= xb;) {
       if (x == ia && ia <= ib) {
-        gfx->drawFastHLine(x, y, ib - ia + 1, color);
+        fbFillSpan(row, x, ib, color);
         x = ib + 1; continue;
       }
       float dx = x + 0.5f - cx;
@@ -2418,6 +2439,7 @@ void drawArriveBanner(uint32_t now) {
 }
 
 // 实心多边形（扫描线，奇偶规则，带亚像素边缘抗锯齿）
+__attribute__((optimize("O3")))
 void mapFillPoly(const float *xs, const float *ys, int n, uint16_t c) {
   if (n < 3) return;
   float ymin = 1e9f, ymax = -1e9f, xmin = 1e9f, xmax = -1e9f;
@@ -2462,7 +2484,7 @@ void mapFillPoly(const float *xs, const float *ys, int n, uint16_t c) {
         int solidL = max(0, pL + 1);
         int solidR = min(LCD_WIDTH - 1, pR - 1);
         if (solidR >= solidL) {
-          gfx->drawFastHLine(solidL, y, solidR - solidL + 1, c);
+          fbFillSpan(row, solidL, solidR, c);
         }
         if (pR >= 0 && pR < LCD_WIDTH) {
           int alphaR = (int)((xR - (float)pR) * 256.0f + 0.5f);
@@ -3679,10 +3701,10 @@ void drawMapFrame() {
       MPF.breath = (uint8_t)(10 + 6 * sinf(t * 0.0016f));
       parallelRows(marauderFillPaperRows, (int)(CX - 233), (int)(CX + 233));
     } else {
-      gfx->fillScreen(nightOn ? MarauderMap::C_NIGHT_CENTER : C_BLOCK);
+      fbClear(gfx->getFramebuffer(), nightOn ? MarauderMap::C_NIGHT_CENTER : C_BLOCK);
     }
   } else {
-    gfx->fillScreen(C_BLOCK);
+    fbClear(gfx->getFramebuffer(), C_BLOCK);
   }
   profMark(0);
   // 地图块里的要素（文件里已按：水面、绿地、细路 → 粗路 排好序）

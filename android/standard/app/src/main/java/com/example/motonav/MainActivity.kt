@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -18,6 +19,7 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -153,7 +155,7 @@ import androidx.core.view.WindowInsetsCompat
  *         右=常用目的地/最近去过/出发前准备/骑行轨迹），折叠展开自动重排；连上圆屏自动对时（#TIME，
  *         配合固件 v7.12.9-ui，与 iOS 0.15.2 相同协议）
  */
-const val APP_VERSION = "v8.3.26-ui.1"
+const val APP_VERSION = "v8.3.26-ui.8"
 
 class MainActivity : AppCompatActivity() {
     // ---------------- 配色（v8.3.24-ui.1 白夜模式：跟随系统深浅色，取值统一走 NavStyle） ----------------
@@ -211,7 +213,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private lateinit var mainPages: MainPagesShell
-    private val pageRefreshers = Array(3) { ArrayList<() -> Unit>() }
+    private val pageRefreshers = Array(4) { ArrayList<() -> Unit>() }
 
     private fun buildMainPages(saved: Bundle?) {
         mainPages = MainPagesShell(this, saved, { index -> buildMainPage(index) }) { index ->
@@ -223,6 +225,7 @@ class MainActivity : AppCompatActivity() {
         mainPages.showPage(saved?.getInt("main_page_selected", 0) ?: 0)
         onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                if (subMenuView != null) { closeSubMenu(); return }   // 二级菜单先退出
                 if (mainPages.selectedPage != 0) mainPages.showPage(0)
                 else { isEnabled = false; onBackPressedDispatcher.onBackPressed(); isEnabled = true }
             }
@@ -234,64 +237,59 @@ class MainActivity : AppCompatActivity() {
         val firstCallback = refreshers.size
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(20))
-        }
-        val titles = listOf("导航", "圆屏设置", "导航设置")
-        content.addView(pageHeader(if (index == 0) "esp32Nav" else titles[index]))
-        fun settingsBody(build: (LinearLayout) -> Unit) {
-            val box = card(); build(box); content.addView(wrapMargin(box))
+            setPadding(dp(16), dp(14), dp(16), dp(20))
         }
         when (index) {
             0 -> {
-                // v8.3.24-ui.1 折叠屏适配：展开内屏（宽度 ≥600dp）首页改双栏——
-                // 左栏 = 圆屏状态 + 巡航 + 搜索；右栏 = 常用目的地/最近去过 + 出发前准备 + 骑行轨迹
+                // 导航页：巡航 + 全场景路线规划（布局按 v8.3.26-ui.5）
                 if (resources.configuration.screenWidthDp >= 600) {
                     val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-                    val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-                    val right = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-                    left.addView(homeConnection())
-                    left.addView(cruiseCard())
-                    val idleHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-                    left.addView(searchCard(idleHost))
-                    right.addView(idleHost)
-                    right.addView(setupCard())
-                    right.addView(rideCard())
-                    row.addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(7) })
-                    row.addView(right, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(7) })
+                    row.addView(cruiseCard(), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(7) })
+                    row.addView(searchCard(), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(7) })
                     content.addView(row)
                 } else {
                     content.addView(cruiseCard())
-                    content.addView(homeConnection())
                     content.addView(searchCard())
-                    content.addView(setupCard())
-                    content.addView(rideCard())
                 }
             }
             1 -> {
-                // 圆屏设置：整合圆屏状态、屏幕显示、小地图风格与开发者选项
-                content.addView(statusCard())
-                val summary = label("", 13f, SUB).apply { setPadding(dp(4), 0, 0, dp(14)) }
-                content.addView(summary); refreshers += { summary.text = mapSummary() }
-                settingsBody {
-                    screenSection(it)
-                    it.addView(divider(16))
-                    mapSection(it)
-                }
-                devWrap = section("dev", "🛠", "开发者选项", { "调试信息、测试按钮、屏幕速度、地图来源" }) { devSection(it) }.apply {
-                    visibility = if (uiPrefs.getBoolean("dev_mode", false)) View.VISIBLE else View.GONE
-                }
-                content.addView(devWrap)
-                content.addView(exitButton())
+                // 轨迹页：出行轨迹与行程记录 + 地下车库停车记忆与寻车（rideCard 内含停车卡）
+                content.addView(rideCard())
             }
             2 -> {
-                // 导航设置：整合地图 Key 配置与导航语音播报
-                val summary = label("", 13f, SUB).apply { setPadding(dp(4), 0, 0, dp(14)) }
-                content.addView(summary); refreshers += { summary.text = voiceSummary() }
-                settingsBody {
-                    keySection(it)
-                    it.addView(divider(16))
-                    voiceSection(it)
+                // 圆屏页：状态卡 + 二级菜单（屏幕显示 / 来电与连接 / 小地图 / 小地图风格）
+                content.addView(statusCard())
+                val menu = card()
+                menu.addView(menuRow("🖥", "屏幕显示", { screenSummary() }, { openSubMenu("屏幕显示") { b -> b.addView(subPageCard { sc -> screenSection(sc) }) } }))
+                menu.addView(divider())
+                menu.addView(menuRow("📊", "来电与连接", { connectionSummary() }, { openSubMenu("来电与连接") { b -> b.addView(subPageCard { sc -> connectionSection(sc) }) } }))
+                menu.addView(divider())
+                menu.addView(menuRow("🗺", "小地图", { mapSummary() }, { openSubMenu("小地图") { b -> b.addView(subPageCard { sc -> mapSection(sc) }) } }))
+                menu.addView(divider())
+                menu.addView(menuRow("🎨", "小地图风格", { styleSummary() }, { openSubMenu("小地图风格") { b -> buildStylePage(b) } }))
+                devWrap = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(divider())
+                    addView(menuRow("🛠", "开发者选项", { "调试信息、测试按钮、屏幕速度、地图来源" }, { openSubMenu("开发者选项") { b -> b.addView(subPageCard { sc -> devSection(sc) }) } }))
+                    visibility = if (uiPrefs.getBoolean("dev_mode", false)) View.VISIBLE else View.GONE
                 }
+                menu.addView(devWrap)
+                content.addView(wrapMargin(menu))
+            }
+            3 -> {
+                // 设置页：二级菜单（界面外观 / 出发前准备 / 高德 Key 配置 / 导航语音播报）+ 版本号
+                val menu = card()
+                menu.addView(menuRow("🌗", "界面外观", { appearanceSummary() }, { openSubMenu("界面外观") { b -> b.addView(subPageCard { sc -> appearanceSection(sc) }) } }))
+                menu.addView(divider())
+                menu.addView(menuRow("🎒", "出发前准备", { setupSummary() }, { openSubMenu("出发前准备") { b -> b.addView(setupCard()) } }))
+                menu.addView(divider())
+                menu.addView(menuRow("🔑", "高德 Key 配置", { keySummary() }, { openSubMenu("高德 Key 配置") { b -> b.addView(subPageCard { sc -> keySection(sc) }) } }))
+                menu.addView(divider())
+                menu.addView(menuRow("🎤", "导航语音播报", { voiceSummary() }, { openSubMenu("导航语音播报") { b -> b.addView(subPageCard { sc -> voiceSection(sc) }) } }))
+                content.addView(wrapMargin(menu))
+                content.addView(label("esp32Nav · 全场景随行智能导航 · $APP_VERSION", 11.5f, SUB).apply {
+                    setPadding(dp(6), dp(4), 0, dp(4)); setOnClickListener { onVersionTap() }
+                })
             }
         }
         val callbacks = refreshers.subList(firstCallback, refreshers.size)
@@ -460,61 +458,6 @@ class MainActivity : AppCompatActivity() {
 
         fun showHistory() {
             hist.removeAllViews()
-            // 阶段二：地库停车位记忆与反向寻车卡片
-            val curSpot = ParkingStore.current(this)
-            val parkBox = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(12), dp(10), dp(12), dp(10))
-                background = android.graphics.drawable.GradientDrawable().apply {
-                    cornerRadius = dp(10).toFloat()
-                    setColor(if (curSpot != null) android.graphics.Color.parseColor("#0F2942") else android.graphics.Color.parseColor("#141B27"))
-                    setStroke(dp(1), if (curSpot != null) android.graphics.Color.parseColor("#38BDF8") else android.graphics.Color.parseColor("#2A3548"))
-                }
-            }
-            if (curSpot != null) {
-                val mins = ((System.currentTimeMillis() - curSpot.timestampMs) / 60_000L).coerceAtLeast(0)
-                val beaconTag = if (curSpot.isBeaconActiveNow()) " · 圆屏信标已开" else ""
-                parkBox.addView(label("🅿  我的停车位：${curSpot.shortTitle()}", 15f, CYAN, bold = true))
-                parkBox.addView(label("已停 ${mins} 分钟$beaconTag（点击进入室内图与蓝牙寻车）", 12f, SUB).apply {
-                    setPadding(0, dp(2), 0, dp(8))
-                })
-                val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-                btnRow.addView(pillButton("去寻车", CYAN) { FindMyCarActivity.open(this@MainActivity) }.apply {
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f).apply { marginEnd = dp(6) }
-                })
-                btnRow.addView(pillButton("重新记车位", SUB) {
-                    ParkingUiHelper.showMarkParkingDialog(this@MainActivity) { showHistory() }
-                }.apply {
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
-                })
-                btnRow.addView(pillButton("历史", SUB) {
-                    ParkingUiHelper.showParkingHistoryDialog(this@MainActivity) { showHistory() }
-                }.apply {
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.7f)
-                })
-                parkBox.addView(btnRow)
-            } else {
-                parkBox.addView(label("🅿  地下车库停车记忆与寻车", 14f, CYAN, bold = true))
-                parkBox.addView(label("停好车可一键记住楼层/车位，并让圆屏离车后进入超低功耗蓝牙信标模式辅助找车", 12f, SUB).apply {
-                    setPadding(0, dp(2), 0, dp(8))
-                })
-                val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-                btnRow.addView(pillButton("记住当前车位", CYAN) {
-                    ParkingUiHelper.showMarkParkingDialog(this@MainActivity) { showHistory() }
-                }.apply {
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f).apply { marginEnd = dp(8) }
-                })
-                btnRow.addView(pillButton("历史记录", SUB) {
-                    ParkingUiHelper.showParkingHistoryDialog(this@MainActivity) { showHistory() }
-                }.apply {
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f)
-                })
-                parkBox.addView(btnRow)
-            }
-            hist.addView(parkBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(8); bottomMargin = dp(4)
-            })
-
             val favorites = FavoritePlaces.load(this)
             hist.addView(label("★ 常用目的地", 14f, CYAN, bold = true).apply { setPadding(0, dp(12), 0, dp(2)) })
             if (favorites.isEmpty()) hist.addView(label("在路线规划页点「收藏到常用目的地」添加", 12f, SUB))
@@ -778,11 +721,6 @@ class MainActivity : AppCompatActivity() {
         navRow.addView(navCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         navBox.addView(navRow)
         card.addView(navBox)
-        // 小地图出问题时才显示
-        val mapWarn = label("", 12f, AMBER).apply { setPadding(dp(24), dp(8), 0, 0) }
-        card.addView(mapWarn)
-        val offlineLabel=label("",12f,SUB).apply { setPadding(dp(24),dp(6),0,0); maxLines=2 }
-        card.addView(offlineLabel)
         refreshers += {
             val conn = BleLink.isConnected
             val searching = BleLink.status.contains("搜索") || BleLink.status.contains("连接…") || BleLink.status.contains("正在")
@@ -815,11 +753,6 @@ class MainActivity : AppCompatActivity() {
             setDot(navDot, if (navActive) PINK else CYAN)
             navTitle.text = if (navActive) "导航中" else "巡航中"
             navSub.text = if (navActive) (NaviBridge.extraInfo.lineSequence().lastOrNull()?.removePrefix("底部：") ?: "") else "提醒测速、电子眼和危险路段"
-
-            offlineLabel.text=MapFeeder.offlineStatus()
-            offlineLabel.visibility=if (offlineLabel.text.isEmpty()) View.GONE else View.VISIBLE
-            mapWarn.text = MapFeeder.loadingStatus()
-            mapWarn.visibility = View.VISIBLE
         }
         return wrapMargin(card)
     }
@@ -827,6 +760,7 @@ class MainActivity : AppCompatActivity() {
     // ================= v8.2 可折叠的设置分组 =================
 
     private fun rideCard(): View {
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val box = card()
         box.addView(label("出行轨迹与行程记录", 17f, TEXT, bold = true))
         val status = label(RideRecorder.status(), 13f, CYAN)
@@ -834,6 +768,63 @@ class MainActivity : AppCompatActivity() {
         box.addView(label("真实导航、巡航自动记录，模拟导航不记录；保存在本机，可导出 GPX。", 12f, SUB))
         box.addView(pillButton("查看轨迹 / 记录设置", PURPLE) { startActivity(Intent(this, RideHistoryActivity::class.java)) }, lpMatch(top = 8))
         refreshers += { status.text = RideRecorder.status() }
+        col.addView(wrapMargin(box))
+        // 地下车库停车记忆与寻车卡
+        col.addView(parkingCard())
+        return col
+    }
+
+    /** 🅿 地下车库停车记忆与寻车卡 */
+    private fun parkingCard(): View {
+        val box = card()
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(body)
+        fun rebuild() {
+            body.removeAllViews()
+            val curSpot = ParkingStore.current(this)
+            if (curSpot != null) {
+                val mins = ((System.currentTimeMillis() - curSpot.timestampMs) / 60_000L).coerceAtLeast(0)
+                val beaconTag = if (curSpot.isBeaconActiveNow()) " · 圆屏信标已开" else ""
+                body.addView(label("🅿  我的停车位：${curSpot.shortTitle()}", 15f, CYAN, bold = true))
+                body.addView(label("已停 ${mins} 分钟$beaconTag（点「去寻车」进入室内图与蓝牙寻车）", 12f, SUB).apply {
+                    setPadding(0, dp(2), 0, dp(8))
+                })
+                val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                btnRow.addView(pillButton("去寻车", CYAN) { FindMyCarActivity.open(this@MainActivity) }.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f).apply { marginEnd = dp(6) }
+                })
+                btnRow.addView(pillButton("重新记车位", SUB) {
+                    ParkingUiHelper.showMarkParkingDialog(this@MainActivity) { rebuild() }
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
+                })
+                btnRow.addView(pillButton("历史", SUB) {
+                    ParkingUiHelper.showParkingHistoryDialog(this@MainActivity) { rebuild() }
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.7f)
+                })
+                body.addView(btnRow)
+            } else {
+                body.addView(label("🅿  地下车库停车记忆与寻车", 15f, TEXT, bold = true))
+                body.addView(label("停好车可一键记住楼层/车位，并让圆屏离车后进入超低功耗蓝牙信标模式辅助找车", 12f, SUB).apply {
+                    setPadding(0, dp(2), 0, dp(8))
+                })
+                val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                btnRow.addView(pillButton("记住当前车位", CYAN) {
+                    ParkingUiHelper.showMarkParkingDialog(this@MainActivity) { rebuild() }
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f).apply { marginEnd = dp(8) }
+                })
+                btnRow.addView(pillButton("历史记录", SUB) {
+                    ParkingUiHelper.showParkingHistoryDialog(this@MainActivity) { rebuild() }
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f)
+                })
+                body.addView(btnRow)
+            }
+        }
+        rebuild()
+        refreshers += { rebuild() }
         return wrapMargin(box)
     }
 
@@ -868,6 +859,101 @@ class MainActivity : AppCompatActivity() {
     /** 分组里的小标题 */
     private fun subhead(t: String, top: Int = 12) = label(t, 14f, TEXT).apply { setPadding(0, dp(top), 0, dp(8)) }
     private fun note(t: String) = label(t, 12f, SUB).apply { setPadding(0, dp(6), 0, 0) }
+
+    // ================= v8.3.26-ui.5 二级菜单 =================
+
+    private var subMenuView: View? = null
+
+    /** 二级菜单行：图标 + 标题 + 摘要 + ›，整行可点进入子页面 */
+    private fun menuRow(icon: String, title: String, summary: () -> String, onClick: () -> Unit): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6), dp(14), dp(6), dp(14))
+            setOnClickListener { onClick() }
+        }
+        row.addView(label(icon, 19f, TEXT), LinearLayout.LayoutParams(dp(36), ViewGroup.LayoutParams.WRAP_CONTENT))
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(label(title, 16f, TEXT, bold = true))
+        col.addView(label("", 12f, SUB).apply {
+            setPadding(0, dp(2), 0, 0); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+            refreshers += { text = summary() }
+        })
+        row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(label("›", 18f, SUB).apply { setPadding(dp(10), 0, 0, 0) })
+        return row
+    }
+
+    /** 打开二级菜单页：覆盖在选项卡页之上，顶部带返回头；顶部留出系统状态栏高度 */
+    private fun openSubMenu(title: String, build: (LinearLayout) -> Unit) {
+        closeSubMenu()
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(BG)
+        }
+        val statusTop = run {
+            val id = resources.getIdentifier("status_bar_height", "dimen", "android")
+            if (id > 0) resources.getDimensionPixelSize(id) else dp(24)
+        }
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), statusTop + dp(10), dp(16), dp(10))
+        }
+        val back = label("‹", 26f, PINK, bold = true).apply { setPadding(dp(8), 0, dp(16), 0) }
+        back.setOnClickListener { closeSubMenu() }
+        head.addView(back)
+        head.addView(label(title, 18f, TEXT, bold = true))
+        root.addView(head, lpMatch())
+        root.addView(divider(0))
+        val scroll = ScrollView(this)
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(28)) }
+        scroll.addView(body)
+        root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        build(body)
+        (findViewById(android.R.id.content) as ViewGroup).addView(
+            root, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        subMenuView = root
+    }
+
+    private fun closeSubMenu() {
+        subMenuView?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        subMenuView = null
+    }
+
+    /** 子页面里的一张设置卡 */
+    private fun subPageCard(build: (LinearLayout) -> Unit): View {
+        val box = card(); build(box); return wrapMargin(box)
+    }
+
+    /** 外观摘要：当前三选状态 */
+    private fun appearanceSummary(): String = when (uiPrefs.getInt("appearance", 0)) {
+        1 -> "白天"; 2 -> "晚上"; else -> "跟随系统"
+    }
+
+    /** 出发前准备摘要：权限是否齐 */
+    private fun setupSummary(): String =
+        if (hasPermissions() && isIgnoringBatteryOptimization() && AmapProbe.notifEnabled(this)) "权限已就绪" else "尚有权限待授予"
+
+    /** 小地图风格摘要：当前风格名 */
+    private fun styleSummary(): String = MapFeeder.themeName()
+
+    /** 外观：白天 / 晚上 / 跟随系统 */
+    private fun appearanceSection(card: LinearLayout) {
+        card.addView(subhead("界面外观", top = 2))
+        card.addView(segmented(listOf(0 to "跟随系统", 1 to "白天", 2 to "晚上"), { uiPrefs.getInt("appearance", 0) }) {
+            uiPrefs.edit().putInt("appearance", it).apply()
+            applyAppearance(recreate = true)
+        })
+        card.addView(note("白天 / 晚上两套配色；「跟随系统」随手机系统深色模式自动切换"))
+    }
+
+    /** 应用外观设置：刷新 NavStyle 白夜状态；需要时重建界面 */
+    private fun applyAppearance(recreate: Boolean) {
+        val before = NavStyle.night
+        NavStyle.updateNight(this)
+        window.statusBarColor = BG
+        window.navigationBarColor = BG
+        if (recreate && NavStyle.night != before) recreate()
+    }
 
     /** 圆屏显示：小地图开关、风格、夜间配色、清爽模式、行程环、弯道上色、走过的路线、预判 */
     private fun mapSection(card: LinearLayout) {
@@ -920,8 +1006,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun mapSummary(): String =
-        if (!MapFeeder.enabled) "小地图已关闭，只显示大箭头"
-        else MapFeeder.themeName() + " · " + (if (MapFeeder.nightNow) "夜间" else "白天") + "配色" +
+        (if (MapFeeder.nightNow) "夜间" else "白天") + "配色" +
             (if (MapFeeder.clean) " · 清爽" else "") + (if (MapFeeder.progress) " · 进度环" else "")
 
     /** v3.8 导航语音：高德自带 / 手机系统语音（可选引擎、声音、语速、音调、试听）；v4.1 推荐免费 AI 语音引擎 */
@@ -1074,6 +1159,68 @@ class MainActivity : AppCompatActivity() {
         else iv.setImageDrawable(GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(STROKE) })
     }
 
+    /** 小地图风格：独立风格选择页（两列卡片、圆形预览、点卡片立即生效） */
+    private fun buildStylePage(body: LinearLayout) {
+        body.addView(label("点卡片立即切换；下图为示意，原版保留高德默认颜色与地图标注。", 12f, SUB).apply {
+            setPadding(dp(4), dp(2), dp(4), dp(14))
+        })
+        val gap = dp(12)
+        val itemW = (resources.displayMetrics.widthPixels - dp(16) * 2 - gap) / 2
+        fun styleCard(c: LinearLayout, selected: Boolean) {
+            c.background = GradientDrawable().apply {
+                setColor(if (selected) NavStyle.TABSEL else CARD)
+                cornerRadius = dpf(22f)
+                setStroke(if (selected) dp(2) else dp(1), if (selected) PINK else STROKE)
+            }
+        }
+        val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val cards = HashMap<Int, LinearLayout>()
+        var rowTheme: LinearLayout? = null
+        MapFeeder.THEME_ORDER.forEachIndexed { i, t ->
+            if (i % 2 == 0) {
+                rowTheme = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                grid.addView(rowTheme, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = gap })
+            }
+            val c = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(dp(10), dp(14), dp(10), dp(14))
+                isClickable = true
+            }
+            val imgSize = itemW - dp(40)
+            val img = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                clipToOutline = true
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) { outline.setOval(0, 0, view.width, view.height) }
+                }
+            }
+            setThemeImage(img, t)
+            c.addView(img, LinearLayout.LayoutParams(imgSize, imgSize).apply { bottomMargin = dp(10) })
+            c.addView(label(MapFeeder.themeName(t), 16f, TEXT, bold = true).apply {
+                gravity = Gravity.CENTER; setPadding(0, dp(2), 0, dp(4))
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            c.addView(label(MapFeeder.themeDesc(t), 11.5f, SUB).apply {
+                gravity = Gravity.CENTER; maxLines = 3
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            styleCard(c, t == MapFeeder.theme)
+            c.setOnClickListener {
+                val old = MapFeeder.theme
+                if (old != t) {
+                    MapFeeder.setTheme(t)
+                    cards[old]?.let { styleCard(it, false) }
+                    styleCard(c, true)
+                    toast("已换成：${MapFeeder.themeName(t)}")
+                }
+            }
+            cards[t] = c
+            rowTheme!!.addView(c, LinearLayout.LayoutParams(itemW, ViewGroup.LayoutParams.MATCH_PARENT).apply {
+                if (i % 2 == 0) rightMargin = gap
+            })
+        }
+        body.addView(grid)
+    }
+
     private fun showThemePicker() {
         val dlg = android.app.Dialog(this, if (NavStyle.night) android.R.style.Theme_DeviceDefault_NoActionBar else android.R.style.Theme_DeviceDefault_Light_NoActionBar)
         // 读取当前窗口系统栏与显示挖孔尺寸，初始化安全留白（避开状态栏和底部三大金刚键）
@@ -1208,59 +1355,10 @@ class MainActivity : AppCompatActivity() {
         return settingRow(e.name, null, btn, st)
     }
 
-    /** 圆屏设置：来电显示、亮度、方向、配对的手机、连哪块圆屏 */
+    /** 屏幕显示：只保留圆屏方向（来电/亮度/配对/连哪块 拆到「来电与连接」） */
     private fun screenSection(card: LinearLayout) {
-        // StopWatch专版：开机动画已精简秒进系统
-        // v5.0 来电显示
-        val callSub = label("", 12f, SUB).apply {                // v7.5 权限没给全时黄字提示，点一下去授权
-            setOnClickListener {
-                if (CallWatcher.enabled && CallWatcher.PERMS.any { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED })
-                    requestPermissions(CallWatcher.PERMS, 7)
-            }
-        }
-        card.addView(settingRow("来电显示", null,
-            toggle({ CallWatcher.enabled }) { on ->
-                CallWatcher.setEnabled(this, on)
-                if (on && CallWatcher.PERMS.any { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED })
-                    requestPermissions(CallWatcher.PERMS, 7)
-            }, callSub))
-        refreshers += {
-            val missing = CallWatcher.enabled && CallWatcher.PERMS.any { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-            callSub.text = if (missing) "⚠ ${CallWatcher.permsText(this)}（点这里授权）"
-                else "来电时圆屏显示名字和号码，按住圆屏 0.2 秒接听"   // v7.7
-            callSub.setTextColor(if (missing) AMBER else SUB)
-        }
-        card.addView(divider())
-        // 亮度
-        var syncing = false
-        val autoToggle = toggle({ Brightness.auto }) { if (!syncing) Brightness.changeAuto(it) }
-        val brightSub = label("", 12f, SUB)
-        card.addView(settingRow("自动亮度", null, autoToggle, brightSub))
-        val seek = SeekBar(this).apply {
-            max = 250                                   // 实际亮度 = 进度 + 5，范围 5~255
-            progress = Brightness.manualLevel - 5
-            progressTintList = ColorStateList.valueOf(CYAN)
-            thumbTintList = ColorStateList.valueOf(CYAN)
-            progressBackgroundTintList = ColorStateList.valueOf(STROKE)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar, p: Int, fromUser: Boolean) {
-                    if (!fromUser) return
-                    syncing = true
-                    Brightness.changeManual(p + 5)          // 拖动滑块 = 改为手动亮度
-                    syncing = false
-                }
-                override fun onStartTrackingTouch(sb: SeekBar) {}
-                override fun onStopTrackingTouch(sb: SeekBar) {}
-            })
-        }
-        card.addView(seek, lpMatch(top = 4, bottom = 6))
-        refreshers += {
-            val cur = if (Brightness.current < 0) "—" else "${Brightness.current}"
-            brightSub.text = if (Brightness.auto) "当前 $cur · ${Brightness.desc}" else "手动 · 当前 $cur（拖动滑块调节）"
-        }
-        card.addView(divider())
         // v6.3 圆屏方向：按住圆盘转动
-        card.addView(subhead("圆屏方向"))
+        card.addView(subhead("圆屏方向", top = 2))
         val dial = RotDial(this, PINK, CYAN, TEXT, SUB, STROKE)
         dial.setAngle(MapFeeder.screenDeg)
         var lastSendAt = 0L
@@ -1283,8 +1381,59 @@ class MainActivity : AppCompatActivity() {
         btnRow.addView(stepBtn("归零") { dial.setAngle(0); MapFeeder.setScreenDeg(0, save = true) }, LinearLayout.LayoutParams(dp(84), dp(44)))
         card.addView(btnRow)
         card.addView(note("按住圆盘转动，粉色指针 = 画面上方在圆屏上朝的方向，圆屏实时跟着转；转到 0°/90°/180°/270° 附近会吸住"))
-        card.addView(divider(top = 14))
-        // v6.4 配对验证（固件 v6.5）
+    }
+
+    /** 来电与连接：来电显示、自动亮度、配对的手机、连哪块圆屏 */
+    private fun connectionSection(card: LinearLayout) {
+        // v5.0 来电显示
+        val callSub = label("", 12f, SUB).apply {
+            setOnClickListener {
+                if (CallWatcher.enabled && CallWatcher.PERMS.any { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED })
+                    requestPermissions(CallWatcher.PERMS, 7)
+            }
+        }
+        card.addView(settingRow("来电显示", null,
+            toggle({ CallWatcher.enabled }) { on ->
+                CallWatcher.setEnabled(this, on)
+                if (on && CallWatcher.PERMS.any { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED })
+                    requestPermissions(CallWatcher.PERMS, 7)
+            }, callSub))
+        refreshers += {
+            val missing = CallWatcher.enabled && CallWatcher.PERMS.any { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+            callSub.text = if (missing) "⚠ ${CallWatcher.permsText(this)}（点这里授权）"
+                else "来电时圆屏显示名字和号码，按住圆屏 0.2 秒接听"
+            callSub.setTextColor(if (missing) AMBER else SUB)
+        }
+        card.addView(divider())
+        // 自动亮度
+        var syncing = false
+        val autoToggle = toggle({ Brightness.auto }) { if (!syncing) Brightness.changeAuto(it) }
+        val brightSub = label("", 12f, SUB)
+        card.addView(settingRow("自动亮度", null, autoToggle, brightSub))
+        val seek = SeekBar(this).apply {
+            max = 250
+            progress = Brightness.manualLevel - 5
+            progressTintList = ColorStateList.valueOf(CYAN)
+            thumbTintList = ColorStateList.valueOf(CYAN)
+            progressBackgroundTintList = ColorStateList.valueOf(STROKE)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar, p: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    syncing = true
+                    Brightness.changeManual(p + 5)
+                    syncing = false
+                }
+                override fun onStartTrackingTouch(sb: SeekBar) {}
+                override fun onStopTrackingTouch(sb: SeekBar) {}
+            })
+        }
+        card.addView(seek, lpMatch(top = 4, bottom = 6))
+        refreshers += {
+            val cur = if (Brightness.current < 0) "—" else "${Brightness.current}"
+            brightSub.text = if (Brightness.auto) "当前 $cur · ${Brightness.desc}" else "手动 · 当前 $cur（拖动滑块调节）"
+        }
+        card.addView(divider())
+        // 配对的手机
         card.addView(settingRow("配对的手机",
             "圆屏只听配对过的手机。加新手机：重启圆屏，2 分钟内连接并输入配对码",
             textLink("忘掉其他手机") {
@@ -1297,14 +1446,16 @@ class MainActivity : AppCompatActivity() {
                     .show()
             }))
         card.addView(divider())
-        // v7.8 身边有几块圆屏：换一块连
+        // 连哪块圆屏
         card.addView(settingRow("连哪块圆屏",
             "App 优先连上次那块；身边有几块圆屏、想连另一块时点「换一块」。编号在圆屏首页下方",
             textLink("换一块") { BleLink.switchScreen(this); toast("正在找另一块圆屏…") }))
     }
 
-    private fun screenSummary(): String =
-        "亮度" + (if (Brightness.auto) "自动" else "手动") + " · 方向 ${MapFeeder.screenDeg}° · 来电显示" + (if (CallWatcher.enabled) "开" else "关")
+    private fun screenSummary(): String = "方向 ${MapFeeder.screenDeg}°"
+
+    private fun connectionSummary(): String =
+        "来电显示" + (if (CallWatcher.enabled) "开" else "关") + " · 亮度" + (if (Brightness.auto) "自动" else "手动")
 
     /** 导航设置：地图引擎（高德 / OSM 矢量）与高德 Key、矢量化/MVT 配置联动 */
     private fun keySection(card: LinearLayout) {
@@ -1407,8 +1558,8 @@ class MainActivity : AppCompatActivity() {
         val on = !uiPrefs.getBoolean("dev_mode", false)
         uiPrefs.edit().putBoolean("dev_mode", on).apply()
         devWrap?.visibility = if (on) View.VISIBLE else View.GONE
-        if (on) mainPages.showPage(1)
-        toast(if (on) "已打开开发者选项（圆屏设置页底部）" else "已隐藏开发者选项")
+        if (on) mainPages.showPage(2)
+        toast(if (on) "已打开开发者选项（圆屏页底部）" else "已隐藏开发者选项")
     }
 
     /** 开发者选项：地图来源、屏幕速度、测试按钮、各种状态和原始数据 */

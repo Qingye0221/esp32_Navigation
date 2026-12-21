@@ -3,6 +3,14 @@
 #include <time.h>
 #include "UiModern.h"
 #include "DestHistory.h"
+#include "HomeAnim.h"         // 待机页 READY 动画：女孩撩发 / 车灯渐亮
+
+// 待机主页背景：MX-5 落日插画（暗化已烘焙进像素，不再叠加暗化）
+static inline void drawHomeWallpaper() {
+  uint16_t *wall = homeWallpaperBits();
+  if (wall) gfx->draw16bitRGBBitmap(0, 0, wall, LCD_WIDTH, LCD_HEIGHT);
+  else gfx->fillScreen(0x0000);
+}
 
 // 绘制中文/多语言与 ASCII 混排文本 (基于 u8g2 unifont 汉字字模库)
 static inline int getUTF8Width(const char *s) {
@@ -476,6 +484,49 @@ void drawRoutePickerSheet() {
   }
 }
 
+// ============ 参考图时钟主页 HUD 组件 ============
+extern int8_t phoneBatPct;   // 手机电量（App 通过 BLE 上报），-1 未知
+extern bool   phoneBatChg;
+extern int    batPct;       // 圆屏自身电量，-1 未知
+extern bool   batChg;
+
+// 顶部绿色电池胶囊（居中）：显示圆屏自身电池的真实电量（batPct/batChg，由 batPoll 实时采样）
+static void drawHomeBattery() {
+  int pct = batPct;
+  bool chg = batChg;
+  if (pct > 100) pct = 100;
+  bool known = pct >= 0;
+
+  const int BW = 58, BH = 28;
+  int bx = CX - BW / 2, by = 20;
+  uint16_t fill = !known ? 0x4208 : chg ? 0x4E3B : (pct >= 20 ? 0x5FD0 : 0xFD80);
+  gfx->fillRoundRect(bx, by, BW, BH, 8, fill);
+  gfx->fillRoundRect(bx + BW, by + 9, 5, 10, 2, fill);
+
+  const int innerX = bx + 4, innerY = by + 5, innerW = BW - 8, innerH = BH - 10;
+  char bc[8];
+  if (!known) {
+    snprintf(bc, sizeof(bc), "--");
+    smoothDrawTextOutlined(SF16, bc, CX, by + 6, C_WHITE, C_BLACK, 1, 0, 1);
+    return;
+  }
+  // 未充满部分（右侧深色块）按真实比例绘制：剩余 = 100 - pct
+  int restW = innerW * (100 - pct) / 100;
+  int fillW = innerW - restW;
+  if (restW > 0) gfx->fillRoundRect(innerX + fillW, innerY, restW, innerH, 3, 0x0841);
+
+  snprintf(bc, sizeof(bc), "%d", pct);
+  int tw = smoothMeasureWidth(SF16, bc, false);
+  if (fillW >= tw + 6) {
+    // 数字居中在已填充的绿色区域内（深色字）
+    smoothDrawText(SF16, bc, innerX + (fillW - tw) / 2, by + 6, C_BLACK, 0, 0, false);
+  } else {
+    // 低电量：填充区放不下数字，数字居中整个胶囊（白字黑描边，压在深色块上也清晰）
+    smoothDrawTextOutlined(SF16, bc, CX, by + 6, C_WHITE, C_BLACK, 1, 0, 1);
+  }
+}
+
+
 // 待机主页面完整重绘
 void drawWaiting(int st) {
   waitSt = st;
@@ -488,54 +539,59 @@ void drawWaiting(int st) {
 
   onWaitScreen = true;
 
-  // 1. 绘制正宗罪恶都市风格地图背景 (暖沙色街区、青绿水面、公园绿地、粉紫路线与车标，半透明暗化)
-  drawThemedMapBackground();
+  // 1. 背景：导航中保留原版地图；待机主页用 MX-5 落日插画壁纸
+  if (inNav) drawThemedMapBackground();
+  else drawHomeWallpaper();
 
-  // 2. 居中大时钟与纯数字日期毛玻璃半透明卡片（超大扁平时间 SF76 + 数字日期）
-  const int clockW = 296, clockH = 136;
-  const int clockX = CX - clockW / 2;
-  const int clockY = 56;
-  drawTranslucentRoundRect(clockX, clockY, clockW, clockH, 24, 0x0000, 200);
-  gfx->drawRoundRect(clockX, clockY, clockW, clockH, 24, 0x39E7);
+  // 1.5 READY 时叠加插画动画；NO LINK 时内部直接返回，只留静态第一帧
+  if (!inNav) homeAnimOverlay();
 
-  // 获取实时系统时间
-  time_t nowSec = time(NULL);
-  struct tm *t = localtime(&nowSec);
-  int year = t ? (t->tm_year + 1900) : 2026;
-  int hour = t ? t->tm_hour : 12;
-  int min  = t ? t->tm_min  : 0;
-  int mon  = t ? (t->tm_mon + 1) : 11;
-  int mday = t ? t->tm_mday : 23;
+  // 2. 顶部绿色电池胶囊（手机电量，居中）
+  drawHomeBattery();
 
-  char clockBuf[12];
-  snprintf(clockBuf, sizeof(clockBuf), "%02d:%02d", hour, min);
-  smoothDrawText(SF76, clockBuf, CX, clockY + 48, C_WHITE, 1, 1, false);
-
-  char dateBuf[24];
-  snprintf(dateBuf, sizeof(dateBuf), "%04d-%02d-%02d", year, mon, mday);
-  smoothDrawText(SF22, dateBuf, CX, clockY + 108, 0xAFBD, 1, 1, false);
-
-  // 3. READY / NO LINK 连接状态提示 (移动到时间卡片正下方 Y=222)
-  const int readyY = clockY + clockH + 30; // 222
+  // 3. READY / NO LINK / LINK LOST 状态（电池下方，带圆点）
+  const int statY = 66;
   if (st == WAIT_READY || (bleConnected && bleAuthed)) {
-    aaDisc((float)(CX - 38), (float)readyY, 4.5f, 0x760D);
-    drawAaString(CX + 6, readyY, "READY", 1.8f, 1.05f, 11.5f, 0x760D, true);
+    aaDisc((float)(CX - 44), (float)statY, 4.2f, 0x760D);
+    smoothDrawTextOutlined(SF16, "READY", CX + 6, statY - 6, C_WHITE, C_BLACK, 1, 0, 1);
   } else if (st == WAIT_NOLINK || !bleConnected) {
-    aaDisc((float)(CX - 42), (float)readyY, 4.5f, C_GREY);
-    drawAaString(CX + 6, readyY, "NO LINK", 1.8f, 1.05f, 11.5f, C_GREY, true);
+    aaDisc((float)(CX - 52), (float)statY, 4.2f, 0x9CD3);
+    smoothDrawTextOutlined(SF16, "NO LINK", CX + 6, statY - 6, C_WHITE, C_BLACK, 1, 0, 1);
   } else {
-    aaDisc((float)(CX - 48), (float)readyY, 4.5f, C_RED);
-    drawAaString(CX + 6, readyY, "LINK LOST", 1.8f, 1.05f, 11.5f, C_RED, true);
+    aaDisc((float)(CX - 60), (float)statY, 4.2f, C_RED);
+    smoothDrawTextOutlined(SF16, "LINK LOST", CX + 6, statY - 6, C_WHITE, C_BLACK, 1, 0, 1);
   }
 
-  // 收藏点路况仅在用户打开收藏列表抽屉 (drawDestinationsSheet) 时显示，首页保持极简清爽
+  // 4. 白字黑描边大时钟 HH:MM:SS（含秒，参考图布局）
+  time_t nowSec = time(NULL);
+  struct tm *tmv = localtime(&nowSec);
+  int hour = tmv ? tmv->tm_hour  : 19;
+  int min  = tmv ? tmv->tm_min   : 14;
+  int sec  = tmv ? tmv->tm_sec   : 20;
+  int mon  = tmv ? (tmv->tm_mon + 1) : 11;
+  int mday = tmv ? tmv->tm_mday  : 24;
+  int wday = tmv ? tmv->tm_wday  : 2;
+  char clockBuf[16];
+  snprintf(clockBuf, sizeof(clockBuf), "%02d:%02d:%02d", hour, min, sec);
+  smoothDrawTextOutlined(SF76, clockBuf, CX, 92, C_WHITE, C_BLACK, 1, 0, 2);
 
-  // 4. 随主题自适应的专属收藏按钮 (CX=233, Y=322)
-  const int btnCY = 322;
-  drawThemedFavIcon(CX, btnCY, 34, false);
+  // 5. 白框胶囊日期 "TUE  11/24"（白字黑描边，透出壁纸橙色；星期与日期之间留明显间隔）
+  const char *wdayStr = getWdayStr(wday);
+  char dateNumBuf[16];
+  snprintf(dateNumBuf, sizeof(dateNumBuf), "%02d/%02d", mon, mday);
+  const int dateGap = 12;
+  int ww = smoothMeasureWidth(SF22, wdayStr, false);
+  int nw = smoothMeasureWidth(SF22, dateNumBuf, false);
+  int dw = ww + dateGap + nw;
+  int dateLeft = CX - dw / 2;
+  gfx->drawRoundRect(dateLeft - 14, 172, dw + 28, 34, 16, C_WHITE);
+  smoothDrawTextOutlined(SF22, wdayStr, dateLeft + ww / 2, 178, C_WHITE, C_BLACK, 1, 0, 1);
+  smoothDrawTextOutlined(SF22, dateNumBuf, dateLeft + ww + dateGap + nw / 2, 178, C_WHITE, C_BLACK, 1, 0, 1);
 
-  // 按钮下方文字标签
-  drawAaString(CX, btnCY + 46, "FAVORITES", 1.4f, 0.85f, 9.5f, 0x7BEF, true);
+  // 7. 居中星星收藏按钮（参考图：浅蓝填充 + 白描边五角星）
+  const int btnCY = 224;
+  drawRockstarStar(CX, btnCY, 19, 8, 0x6DCF, C_WHITE, 2.4f);
+  smoothDrawTextOutlined(SF16, "FAVORITES", CX, btnCY + 28, C_WHITE, C_BLACK, 1, 0, 1);
 
   // 5. 如果用户点击打开了目的地抽屉或路线选择浮层，则覆盖绘制
   if (destSheetOpen) {
@@ -725,9 +781,9 @@ inline bool waitingScreenTap(int x, int y) {
   if (routePickerOpen) return routePickerTap(x, y);
   if (destSheetOpen) return destSheetTap(x, y);
 
-  // 未展开浮层时：检查是否点击了收藏按钮 (CX=233, btnCY=322, 半径 40)
+  // 未展开浮层时：检查是否点击了收藏按钮 (CX=233, btnCY=224, 半径 40)
   int dx = x - CX;
-  int dy = y - 322;
+  int dy = y - 224;
   if (dx * dx + dy * dy <= 40 * 40) {
     CompanionMode::startVibration(50, 20);
     destScrollOffset = 0;

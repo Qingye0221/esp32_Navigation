@@ -837,6 +837,9 @@ void loop() {
   }
   lightShown = showLight;
 
+  // 待机页插画动画：READY 时约 10fps 重绘，NO LINK 静止第一帧
+  homeAnimTick(showLight || callOn || pairOn || fxOn || staleShown || routePickerOpen);
+
   // animateCat removed for modern UI
 
   // 6. 有变化才把画布推到屏幕（小地图帧与音乐交互/动画帧异步推送，其他画面同步推送）

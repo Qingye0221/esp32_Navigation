@@ -442,7 +442,7 @@ object MapFeeder {
             BleLink.cancelBulk(TYPE_CHUNK, TYPE_RASTER, TYPE_BLD3D)
             if (routeOnly()) {
                 BleLink.cancelBulk(TYPE_GHOST)
-                status = "龙珠雷达：仅传输导航路线与位置，无底图"
+                status = "箭头指引：圆屏只显示大箭头"
             } else {
                 sendGhost()
                 ctx?.let { if (preparedRouteCoords.size >= 2) prepareRoute(it,preparedRouteKey,preparedRouteCoords) }
@@ -451,13 +451,13 @@ object MapFeeder {
     }
 
     fun themeName(t: Int = theme) = when (t) {
-        0 -> "原版"; 5 -> "极简黑白"; THEME_DRAGON -> "龙珠雷达"; THEME_MARAUDER -> "活点地图"; else -> "罪恶都市"
+        0 -> "原版"; 5 -> "蔚蓝都市"; THEME_DRAGON -> "箭头指引"; THEME_MARAUDER -> "活点地图"; else -> "阳光海岸"
     }
 
     fun themeDesc(t: Int = theme) = when (t) {
         0 -> "高德默认底图，保留原有颜色与地图标注"
-        5 -> "独立黑白道路网；无建筑、绿地、水面和地图文字"
-        THEME_DRAGON -> "绿色十字网格，无底图，仅导航路线；四星球标记终点"
+        5 -> "蔚蓝都市配色与 HUD 布局，巡航/导航界面焕然一新"
+        THEME_DRAGON -> "仅保留箭头、距离与路线提示，界面干净直观"
         THEME_MARAUDER -> "古老羊皮纸手绘墨水地图，动态魔法脚印与夜间魔杖微光"
         else -> "暖沙色街区、青绿水面、粉紫路线，保持原有效果"
     }
@@ -1067,7 +1067,7 @@ object MapFeeder {
     }
 
     fun infoText(): String =
-        if (!enabled) "已关闭" else if (routeOnly()) "龙珠雷达：绿色网格，无底图下载与传输\n$routeInfo${if (routeAcked) "（圆屏已确认）" else ""}" else "来源：${sourceName()}　$status\n$chunkInfo${if (lastWireBytes > 0) "（传输 ${maxOf(1, lastWireBytes / 1024)} KB）" else ""}${if (chunkAcked) "（圆屏已确认）" else ""}\n" +
+        if (!enabled) "已关闭" else if (routeOnly()) "箭头指引：圆屏只显示大箭头，无底图下载与传输\n$routeInfo${if (routeAcked) "（圆屏已确认）" else ""}" else "来源：${sourceName()}　$status\n$chunkInfo${if (lastWireBytes > 0) "（传输 ${maxOf(1, lastWireBytes / 1024)} KB）" else ""}${if (chunkAcked) "（圆屏已确认）" else ""}\n" +
             "$routeInfo${if (routeAcked) "（圆屏已确认）" else ""}\n" + offlineStatus() + "\n" + coverageInfo()
 
     private fun coverageInfo(): String {
