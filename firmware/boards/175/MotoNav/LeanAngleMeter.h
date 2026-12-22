@@ -153,7 +153,8 @@ public:
       for (int i = 0; i < 5; i++) {
         imu.getSensorData();
         float cx, cy;
-        toCanvasVectors(imu.data.accelY, -imu.data.accelX, cx, cy);
+        // 175C 实测：QMI8658 横轴(accelY)与 stopwatch 假设相反，取反修正左右倾角
+        toCanvasVectors(-imu.data.accelY, -imu.data.accelX, cx, cy);
         axSum += cx;
         aySum += cy;
         azSum += imu.data.accelZ;
@@ -275,7 +276,7 @@ public:
     const int SAMPLES = 30;
     for (int i = 0; i < SAMPLES; i++) {
       imu.getSensorData();
-      axSum += imu.data.accelY;
+      axSum += -imu.data.accelY;   // 175C: 横轴取反（实测左右倾角反向）
       aySum += -imu.data.accelX;
       azSum += imu.data.accelZ;
       delay(8);
@@ -310,14 +311,14 @@ public:
     imu.getSensorData();
 
     // 关键硬件旋转映射：StopWatch 板载 BMI270 物理芯片相对于屏幕旋转了 90 度
-    // 屏幕向右 (+X_scr, 3点钟方向) = +imu.data.accelY
+    // 屏幕向右 (+X_scr, 3点钟方向) = -imu.data.accelY  ← 175C 实测左右反向，横轴取反
     // 屏幕向前 (+Y_scr, 12点钟方向) = -imu.data.accelX
     // 屏幕朝天 (+Z_scr, 垂直屏幕向外) = +imu.data.accelZ
-    float raw_ax = imu.data.accelY;
+    float raw_ax = -imu.data.accelY;
     float raw_ay = -imu.data.accelX;
     float az     = imu.data.accelZ;
 
-    float raw_gx = imu.data.gyroY;
+    float raw_gx = -imu.data.gyroY;
     float raw_gy = -imu.data.gyroX;
     float gz     = imu.data.gyroZ;
 
