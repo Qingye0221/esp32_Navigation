@@ -307,7 +307,7 @@ bool frameIsMap = false;          // v2.2 这一帧是小地图（整帧重画�
 int qspiMHz = 40;                 // v2.3 屏幕数据线速度
 bool fastFlushOn = true;          // v2.6 快速刷屏
 
-#include "CompanionMode.h"        // StopWatch：伴侣模式（KK 表情引擎与互动）
+#include "CompanionMode.h"        // 震动马达反馈（KK 表情伴侣模式已移除）
 
 
 #include "GlobalConfig.h"
@@ -338,10 +338,9 @@ bool fastFlushOn = true;          // v2.6 快速刷屏
 
 // ---- v5.5 跟手换页 ----
 // 触摸坐标和画面方向相反时改成 1（拖动时画面往手指反方向走就是反了）
-// StopWatch：CST820B 与屏幕原生对齐（USB 朝下、不旋转），实测微雪的 180° 校正
-// 反而把点按拧到了对面象限（音乐页按钮要点对角才生效）——两个翻转都关掉
-#define TOUCH_FLIP_X 0      // v5.5.1 实测左右是反的
-#define TOUCH_FLIP_Y 0      // 实机坐标确认：上下也反向；点按和手势使用同一校正
+// 微雪 175C：CST9217 实测 X/Y 均反向，与验证过的 175C 参考固件一致；点按和手势共用同一校正
+#define TOUCH_FLIP_X 1      // 175C 实测左右反向
+#define TOUCH_FLIP_Y 1      // 175C 实测上下反向
 #define DRAG_START  16        // 手指移动超过这么多像素才开始拖
 uint16_t *slideOld = nullptr, *slideNew = nullptr;
 int16_t chordHalf[LCD_HEIGHT];   // 每一行在圆里的半宽（圆外不用算）
@@ -399,7 +398,8 @@ void setup() {
 
   Wire.begin(IIC_SDA, IIC_SCL);
   // 微雪 1.75：屏由 Arduino_CO5300 用 LCD_RESET(39) 原生复位，无需 M5IOE1 上电。
-  // 移除 stopwatch 专属的 M5IOE1/RTC/BMI270 初始化（微雪板上无这些芯片）。
+  // 移除 stopwatch 专属的 M5IOE1/RTC 初始化（微雪板上无这些芯片）。
+  LeanAngleMeter::begin();                             // 175C 板载 QMI8658 (0x6A) 初始化 G值姿态仪
   touchInit();                                         // CST9217 触摸屏（0x5A，原生 GPIO 复位）
   batInit();                                           // AXP2101 电源芯片（电量）
   pinMode(BTN_A, INPUT_PULLUP);                        // 用户按键 A/B（上拉、按下为低）
@@ -733,62 +733,9 @@ void loop() {
   leanTick();                                          // StopWatch：倾角与 G 值仪表页
   CompanionMode::updateVibration(millis());            // 全局震动定时调度
 
-  // 伴侣模式每帧渲染与超时调度
-  if (page == 4 && !sliding && !callOn && !pairOn) {
-    CompanionMode::tick();
-
-    const uint32_t now = millis();
-    const uint32_t idleMs = now - CompanionMode::lastInteractionAtMs;
-
-    if (inNav) {
-      // 导航过程中进入伴侣模式：1 分钟无互动才返回导航界面；导航过程中永不休眠
-      if (idleMs >= 60000UL) {
-        Serial.println("[Companion] In navigation: 1 min idle -> Return to navigation");
-        showPageAnimated(0, 0, 1);
-      }
-    } else {
-      // 非导航状态：
-      idlePowerPollSupply();
-      const bool isExtPower = idlePowerSupply.sampled && !idlePowerSupply.batteryOnly;
-      if (!isExtPower) {
-        // 电池待机情况下：5 分钟无互动操作且无连接，彻底关闭电源
-        if (idleMs >= 300000UL && !bleConnected) {
-          Serial.println("[Companion] Battery standby: 5 min idle without connection -> Power off/Shutdown");
-          idlePowerOffShutdown();
-        }
-      }
-      // 接电情况下：永不休眠，持续运行伴侣表情
-    }
-  }
-
   // 设置页面重力感应随动旋转动态追踪
   if (page == 1 && settingsAutoRot) {
     settingsUpdateAutoRot();
-  }
-
-  // 手机 App 连接成功后自动跳到主程序界面（仅非导航待机下触发）
-  static bool wasBleAuthed = bleConnected && bleAuthed;
-  bool authedNow = bleConnected && bleAuthed;
-  if (!inNav && authedNow && !wasBleAuthed) {
-    if (page == 4 && !sliding) {
-      Serial.println("[Companion] Phone connected & authed -> Return to home screen");
-      showPageAnimated(0, 0, 1);
-    }
-  }
-  wasBleAuthed = authedNow;
-
-  // 待机状态：2 分钟无连接且无操作自动进入伴侣表情模式（电池与接电均适用）
-  static unsigned long noConnSince = 0;
-  const unsigned long loopNow = millis();
-  if (page != 4 && !inNav && !bleConnected && !sliding && !callOn && !pairOn && !fxOn && !touchDown && !dragging) {
-    if (noConnSince == 0) noConnSince = loopNow;
-    if (loopNow - noConnSince >= 120000UL) {
-      noConnSince = loopNow;
-      Serial.println("[Companion] 2 min unconnected -> Auto enter avatar mode");
-      showPageAnimated(4, 0, 1);
-    }
-  } else {
-    noConnSince = loopNow;
   }
 
   if (inNav && navDirty && !fxOn && !callOn && !pairOn && page == 0 && !sliding) {
@@ -841,10 +788,10 @@ void loop() {
     frameIsMap = false;
   }
   idlePowerPollSupply();
-  // 导航中永远不能关机；伴侣模式(page == 4)由伴侣生命周期独立管理 5 分钟超时关机
+  // 导航中永远不能关机
   const bool navigating = inNav || cruiseOn || idlePowerOffNavigationActive(
       bleConnected && bleAuthed, inNav, cruiseOn, navDir == "A");
-  const bool interacting = pairOn || pairReq || callOn || touchDown || dragging || sliding || (page == 4);
+  const bool interacting = pairOn || pairReq || callOn || touchDown || dragging || sliding;
   const bool due = !inNav && idlePowerOffDueOnBattery(&idlePowerOffTimer, millis(), navigating, interacting, &idlePowerSupply);
   if (due) {
     bool queued;
@@ -858,5 +805,5 @@ void loop() {
         idlePowerOffShutdown();
     }
   }
-  delay((mapNow || page == 4) ? 1 : 10);
+  delay(mapNow ? 1 : 10);
 }

@@ -3,7 +3,7 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <Preferences.h>
-#include <SparkFun_BMI270_Arduino_Library.h>
+#include "BMI270.h"   // 175C: QMI8658 兼容层（原 stopwatch 的 BMI270）
 
 // 屏幕旋转全局三角量 (定义于 DisplayDriver.h)
 extern float rotCosF, rotSinF;

@@ -138,8 +138,6 @@ void drawPageDots() {
   }
   // 底部第4点：倾角与G值仪表在下方(3)
   aaDisc(CX, 451, 3.5f, page == 3 ? C_WHITE : 0x31A6);
-  // 顶部第5点：伴侣模式在上方(4)
-  aaDisc(CX, 10, 3.5f, page == 4 ? C_WHITE : 0x31A6);
 }
 
 // 格式化月份缩写
@@ -557,7 +555,6 @@ void drawWaiting(int st) {
   if (page == 2) { onWaitScreen = false; musicDirty = true; return; }
   if (page == 1) { onWaitScreen = false; settingsDirty = true; return; }
   if (page == 3) { onWaitScreen = false; leanDirty = true; return; }
-  if (page == 4) { onWaitScreen = false; return; }
 
   onWaitScreen = true;
 

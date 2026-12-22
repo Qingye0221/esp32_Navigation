@@ -4,6 +4,7 @@ extern int coverFlySpeed;
 #include <Arduino.h>
 #include "TouchDrvCSTXXX.hpp"
 #include "AlongBanner.h"
+#include "LeanAngleMeter.h"   // 175C: G值姿态仪（长按校准）
 
 // ================= v5.1 来电显示 =================
 // 手机来电时整屏显示：上面 “INCOMING CALL”，中间绿色电话图标带往外扩散的波纹，下面是名字（手机渲染好的
@@ -135,19 +136,7 @@ void buttonTick() {
     aDownAt = 0;
     bDownAt = 0;
 
-    // 伴侣模式专用：双键长按 800ms 返回主页
-    if (page == 4) {
-      if (abBothDownAt == 0) abBothDownAt = now;
-      if (!abHoldTriggered && now - abBothDownAt >= 800) {
-        abHoldTriggered = true;
-        CompanionMode::startVibration(180, 70);
-        showPageAnimated(0, 0, 1);
-      }
-      lastA = a; lastB = b;
-      return;
-    }
-
-    // 非伴侣模式：双键切换倾角/G值表 <-> 主页
+    // 双键切换倾角/G值表 <-> 主页
     if (!comboActive && (now - lastActionAt > 350)) {
       comboActive = true;
       lastActionAt = now;
@@ -193,11 +182,7 @@ void buttonTick() {
     if (!aHoldFired && aDownAt > 0 && (now - aDownAt < 500) && (now - lastActionAt > 200)) {
       // 短按松手确认：执行原本单按 A 动作
       lastActionAt = now;
-      if (page == 4) {
-        CompanionMode::noteInteraction();
-        CompanionMode::avatar.previous(now);
-        CompanionMode::startVibration(125, 35);
-      } else if (!sliding && !callOn && !pairOn && !fxOn) {
+      if (!sliding && !callOn && !pairOn && !fxOn) {
         if (page == 0) {
           showPageAnimated(2, 1, 0); // 主页 -> 音乐页 (从左滑入)
         } else if (page == 3) {
@@ -227,11 +212,7 @@ void buttonTick() {
     if (!bHoldFired && bDownAt > 0 && (now - bDownAt < 500) && (now - lastActionAt > 200)) {
       // 短按松手确认：执行原本单按 B 动作
       lastActionAt = now;
-      if (page == 4) {
-        CompanionMode::noteInteraction();
-        CompanionMode::avatar.next(now);
-        CompanionMode::startVibration(125, 35);
-      } else if (!sliding && !callOn && !pairOn && !fxOn) {
+      if (!sliding && !callOn && !pairOn && !fxOn) {
         if (page == 0) {
           showPageAnimated(1, -1, 0); // 主页 -> 天气页 (从右滑入)
         } else if (page == 3) {
@@ -275,19 +256,6 @@ void touchPoll() {
   if (callAnswerSent && now - callAnswerAt > 4000) callAnswerSent = false;   // 4 秒还在响：允许再按一次
   int16_t x[5] = {0}, y[5] = {0};
   uint8_t n = touch.getPoint(x, y, 1);
-  if (page == 4) {
-    if (n > 0) {
-      touchDown = true;
-      touchLastSeen = now;
-      float tdx = x[0] - CX, tdy = y[0] - CX;
-      touchVectorToCanvas(tdx, tdy);
-      CompanionMode::handleTouch(true, (int16_t)lroundf(CX + tdx), (int16_t)lroundf(CX + tdy));
-    } else {
-      touchDown = false;
-      CompanionMode::handleTouch(false, 0, 0);
-    }
-    return;
-  }
   if (n > 0) {
     if (!touchDown) {
       touchDown = true;

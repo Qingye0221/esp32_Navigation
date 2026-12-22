@@ -155,10 +155,9 @@ void updateCpuPerformance(bool inNavState, bool cruiseState, bool touchActive, b
   // 3. 用户正在交互（触控中、滑动切页中、拖拽中）
   // 4. 来电通知、配对画面、到达特效进行中
   // 5. 处于倾角仪界面 (page == 3，需要高频陀螺仪与物理计算)
-  // 6. 处于伴侣表情界面 (page == 4，需要 30FPS 动画)
-  // 7. 最近 2.5 秒内收到过新的 BLE 数据包
+  // 6. 最近 2.5 秒内收到过新的 BLE 数据包
   bool needHighPerf = inNavState || cruiseState || touchActive || slidingActive ||
-                      callOn || pairOn || pairReq || fxOn || (curPage == 3) || (curPage == 4) ||
+                      callOn || pairOn || pairReq || fxOn || (curPage == 3) ||
                       mapZoomActive;
 
   if (!needHighPerf && (uint32_t)(now - lastRxMs) < 2500) {

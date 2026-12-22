@@ -26,7 +26,6 @@ void renderPage(int p) {
   if (p == 2) drawMusic();
   else if (p == 1) drawSettingsPage();
   else if (p == 3) drawLeanMeter();
-  else if (p == 4) CompanionMode::drawInitialFrame();
   else if (inNav) drawNavFrame();
   else drawWaiting(bleConnected ? WAIT_READY : WAIT_NOLINK);
   page = keep; sliding = ks;
@@ -136,9 +135,6 @@ void slideCommit() {
   } else if (page == 3) {
     onWaitScreen = false;
     leanDirty = true;
-  } else if (page == 4) {
-    onWaitScreen = false;
-    CompanionMode::enter();
   } else {
     if (inNav) navDirty = true;
     else { onWaitScreen = true; }
@@ -152,7 +148,6 @@ void slideCancel() {
   if (page == 2) musicDirty = true;
   else if (page == 1) settingsDirty = false;
   else if (page == 3) leanDirty = true;
-  else if (page == 4) { onWaitScreen = false; CompanionMode::drawInitialFrame(); }
   else if (inNav) navDirty = true;
   else { onWaitScreen = true; }
   needFlush = true;
@@ -202,12 +197,9 @@ void dragMove(int dx, int dy, unsigned long now) {
       if (dragHoriz || dragSign < 0) return;
       dragTarget = 0;
     }
-    else if (page == 4) {
-      // 伴侣模式在屏幕上方：由于长按 AB 键返回，这里不进行常规滑动换页，避免与表情互动冲突
-      return;
-    }
     else if (dragHoriz) dragTarget = dragSign < 0 ? 1 : 2;
-    else dragTarget = dragSign < 0 ? 3 : 4; // 手指上滑 dy < 0 进入 page 3(倾角)，从上往下滑动 dy > 0 进入 page 4(伴侣模式)
+    else if (dragSign < 0) dragTarget = 3;  // 手指上滑进入 page 3(倾角/G值姿态仪)
+    else return;                            // 下滑不再进入已移除的伴侣模式页
     if (!slidePrepare(dragTarget)) return;
     dragging = true;
     dragP = 0; dragV = 0; dragT = now;
