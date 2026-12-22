@@ -352,6 +352,8 @@ void drawNavFrame();
 
 #include "PageLeanMeter.h"
 
+#include "KingSpeedPage.h"
+
 #include "PageRouter.h"
 
 // ---- 进度环动画 ----
@@ -758,6 +760,7 @@ void loop() {
   musicTick();
   settingsTick();                                     // 设置页
   leanTick();                                          // StopWatch：倾角与 G 值仪表页
+  kingTick();                                          // 公路之王速度表页（时钟主页下滑进入）
   CompanionMode::updateVibration(millis());            // 全局震动定时调度
 
   // 设置页面重力感应随动旋转动态追踪

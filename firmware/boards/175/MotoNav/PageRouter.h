@@ -26,6 +26,7 @@ void renderPage(int p) {
   if (p == 2) drawMusic();
   else if (p == 1) drawSettingsPage();
   else if (p == 3) drawLeanMeter();
+  else if (p == 4) drawKingSpeed();
   else if (inNav) drawNavFrame();
   else drawWaiting(bleConnected ? WAIT_READY : WAIT_NOLINK);
   page = keep; sliding = ks;
@@ -135,6 +136,9 @@ void slideCommit() {
   } else if (page == 3) {
     onWaitScreen = false;
     leanDirty = true;
+  } else if (page == 4) {
+    onWaitScreen = false;
+    kingDirty = true;
   } else {
     if (inNav) navDirty = true;
     else { onWaitScreen = true; }
@@ -148,6 +152,7 @@ void slideCancel() {
   if (page == 2) musicDirty = true;
   else if (page == 1) settingsDirty = false;
   else if (page == 3) leanDirty = true;
+  else if (page == 4) kingDirty = true;
   else if (inNav) navDirty = true;
   else { onWaitScreen = true; }
   needFlush = true;
@@ -197,9 +202,15 @@ void dragMove(int dx, int dy, unsigned long now) {
       if (dragHoriz || dragSign < 0) return;
       dragTarget = 0;
     }
+    else if (page == 4) {
+      // 公路之王速度表在主界面上方（主页下滑进入）：上滑返回主页 0
+      if (dragHoriz || dragSign > 0) return;
+      dragTarget = 0;
+    }
     else if (dragHoriz) dragTarget = dragSign < 0 ? 1 : 2;
     else if (dragSign < 0) dragTarget = 3;  // 手指上滑进入 page 3(倾角/G值姿态仪)
-    else return;                            // 下滑不再进入已移除的伴侣模式页
+    else if (!inNav && !cruiseOn && !mapModeActive()) dragTarget = 4;  // 时钟主页下滑进入 page 4(公路之王速度表)
+    else return;                            // 导航地图上下滑留给地图缩放/俯仰
     if (!slidePrepare(dragTarget)) return;
     dragging = true;
     dragP = 0; dragV = 0; dragT = now;
@@ -230,7 +241,7 @@ void dragEnd() {
 void dragAbort() {
   if (!dragging) return;
   sliding = false; dragging = false;
-  if (page == 2) musicDirty = true; else if (page == 1) settingsDirty = true; else if (page == 3) leanDirty = true; else if (inNav) navDirty = true;
+  if (page == 2) musicDirty = true; else if (page == 1) settingsDirty = true; else if (page == 3) leanDirty = true; else if (page == 4) kingDirty = true; else if (inNav) navDirty = true;
 }
 
 // 将触摸点换算到画布坐标，按钮使用较大的点按范围 (0:上一曲, 1:播放暂停, 2:下一曲, 3:循环模式, 4:Like红心)
