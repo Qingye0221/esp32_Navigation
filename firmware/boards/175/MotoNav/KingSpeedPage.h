@@ -91,42 +91,47 @@ void drawKingSpeed() {
   const int sp = speedKmh;
 
   // 外圈刻度：0-200，每 10 一格，每 40 大刻度；0 在左下、200 在右下、100 在正上方
+  // 整体收缩到表圈可视窗口内（有效可视半径约 195px，不足面板 233）
   for (int v = 0; v <= 200; v += 10) {
     bool major = (v % 40) == 0;
-    kingRadial(kingAngle(v), 213.0f - (major ? 22.0f : 12.0f), 213.0f,
-               major ? 5.0f : 2.5f, kingTickColor(v, major));
+    kingRadial(kingAngle(v), 194.0f - (major ? 20.0f : 11.0f), 194.0f,
+               major ? 6.0f : 3.5f, kingTickColor(v, major));
   }
-  // 刻度数字
+  // 指针（圆头粗针，尖不进表情区）：无数据时不画，绝不伪造速度
+  // 先画指针再画数字：速度恰好指向数字附近时，数字压在指针上保持可读
+  if (sp >= 0) kingRadial(kingAngle(sp), 128.0f, 188.0f, 12.0f, KING_ORANGE);
+
+  // 刻度数字（r=148，与刻度内端 r=174 保持间距，不再重叠/出屏）
   for (int v = 0; v <= 200; v += 40) {
     float a = kingAngle(v) * PI / 180.0f;
-    int nx = (int)lroundf(CX + cosf(a) * 170.0f);
-    int ny = (int)lroundf(CX + sinf(a) * 170.0f) - 18;
+    int nx = (int)lroundf(CX + cosf(a) * 148.0f);
+    int ny = (int)lroundf(CX + sinf(a) * 148.0f) - 14;
     uint16_t c = (v == 0) ? KING_GRAY_DARK : kingTickColor(v, true);
-    printCentered(String(v), nx, ny, 4, c);
+    printCentered(String(v), nx, ny, 3, c);
   }
 
-  // 指针（圆头粗针，尖不进表情区）：无数据时不画，绝不伪造速度
-  if (sp >= 0) kingRadial(kingAngle(sp), 148.0f, 208.0f, 13.0f, KING_ORANGE);
-
-  // 中央驾驶员表情（230x230，中心上移）
+  // 中央驾驶员表情（200x200，上缘 y=117，避开 80/120 数字底缘 ~109；下缘 317，避开读数圆顶 343）
   uint16_t *drv = kingDrvGet(kingStateFor(sp));
   if (drv) {
     uint16_t *fb = gfx->getFramebuffer();
     if (fb) {
-      const int x0 = CX - KING_DRV_W / 2, y0 = CX - 115;
+      const int x0 = CX - KING_DRV_W / 2, y0 = CX - 116;
       for (int y = 0; y < KING_DRV_H; y++)
         memcpy(fb + (size_t)(y0 + y) * LCD_WIDTH + x0, drv + (size_t)y * KING_DRV_W, KING_DRV_W * 2);
     }
   }
 
-  // 底部读数圆：速度数字 + km/h
-  gfx->fillCircle(CX, 402, 56, 0xFFFF);
-  gfx->drawCircle(CX, 402, 55, KING_RING_GRAY);
-  gfx->drawCircle(CX, 402, 56, KING_RING_GRAY);
-  if (sp >= 0) printCentered(String(sp), CX, 364, 4, KING_TEXT_DARK);
-  else printCentered("--", CX, 364, 4, KING_GRAY_MID);
-  printCentered("km/h", CX, 410, 2, KING_NUM_GRAY);
-  if (sp < 0) printCentered("NO DATA", CX, 26, 2, KING_GRAY_MID);
+  // 底部读数圆：速度数字 + km/h（整体上收，底边不进出图边）
+  gfx->fillCircle(CX, 385, 42, 0xFFFF);
+  gfx->drawCircle(CX, 385, 41, KING_RING_GRAY);
+  gfx->drawCircle(CX, 385, 42, KING_RING_GRAY);
+  if (sp >= 0) {
+    printCentered(String(sp), CX, 354, 4, KING_TEXT_DARK);
+    printCentered("km/h", CX, 392, 2, KING_NUM_GRAY);
+  } else {
+    printCentered("--", CX, 354, 4, KING_GRAY_MID);
+    printCentered("NO DATA", CX, 392, 2, KING_NUM_GRAY);
+  }
 
   kingShownSpeed = sp;
   kingShownState = kingStateFor(sp);
