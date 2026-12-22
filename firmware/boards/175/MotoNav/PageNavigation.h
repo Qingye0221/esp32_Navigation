@@ -116,7 +116,7 @@ void drawNavFrame() {
   if (mapModeActive()) { drawMapFrame(); return; }      // v2.0 小地图
   viewInit = false;
   if (cruiseOn) {                                       // v4.8 巡航但还没有地图：只显示车速和测速
-    gfx->fillScreen(C_BLACK);
+    fbClear(gfx->getFramebuffer(), C_BLACK);
     bool over = hasCam && camLimit > 0 && speedKmh > camLimit;
     uint32_t t = millis();
     if (over) drawEdgeAlertGlow(C_RED, (uint8_t)(85 + 95 * (0.5f + 0.5f * sinf(t * 0.012f))));
@@ -130,7 +130,7 @@ void drawNavFrame() {
     needFlush = true;
     return;
   }
-  gfx->fillScreen(C_BLACK);
+  fbClear(gfx->getFramebuffer(), C_BLACK);
   bool isS = (navDir == "S");
   bool isFar = !isS && navDist > STAGE_FAR_M;
   bool lanes = laneN > 0 && ringActive;                 // 跟随转弯倒计时开始显示

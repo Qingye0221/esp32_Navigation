@@ -29,28 +29,29 @@ void pmuSetBit(uint8_t reg, uint8_t bit) {
   Wire.endTransmission();
 }
 
-// 开机时调一次：只打开电量计、电池检测、电池电压测量，不动任何供电设置
+// 开机时调一次：微雪 1.75 的 AXP2101（0x34），与验证过的 175C 固件一致。
+// 只打开电量计、电池检测、电池电压测量，不动任何供电设置。
 void batInit() {
-  // StopWatch：电源管理是 M5PM1（0x6E），已在 StopWatchBoard::init() 里完成初始化
-  //（含关看门狗、使能充电、CHG_PROG/CHG_STAT 脚配置）。这里做一次首读确认电池在位。
-  pmuOK = StopWatchBoard::pm1OK;
-  if (!pmuOK) return;
-  uint16_t mv = 0;
-  if (StopWatchBoard::pm1.readVbat(&mv) != M5PM1_OK || mv < 2800) pmuOK = false;
+  pmuOK = pmuRead(0x00) >= 0;
+  if (!pmuOK) { Serial.println("AXP2101 not found"); return; }
+  pmuSetBit(0x18, 3);   // 电量计（0xA4 电量百分比依赖此位）
+  pmuSetBit(0x68, 0);   // 电池检测
+  pmuSetBit(0x30, 0);   // 电池电压测量
+  Serial.printf("AXP2101 PMIC=1 chipId=0x%02X\n", pmuRead(0x03));
 }
 
-// StopWatch: M5PM1 Vin > 4000mV indicates USB external power.
+// 微雪 1.75：AXP2101 状态寄存器 bit5 = VBUS 外部供电。
 // Unknown/stale power readings keep the device awake, rather than guessing battery.
 void idlePowerPollSupply(bool force = false) {
   const uint32_t now = millis();
   if (!force && idlePowerSupply.sampled &&
       (uint32_t)(now - idlePowerSupply.checkedAt) < 500) return;
   const bool wasBattery = idlePowerSupplyAllowsOff(&idlePowerSupply, now);
-  uint16_t vin = 0;
-  // If Vin read fails or pmu is not OK, status is -1 (unknown) so we stay awake safely.
+  // If read fails or pmu is not OK, status is -1 (unknown) so we stay awake safely.
   int status = -1;
-  if (pmuOK && StopWatchBoard::pm1.readVin(&vin) == M5PM1_OK) {
-    status = (vin > 4000) ? 0x20 : 0x00; // Bit 5 represents VBUS/external power
+  int st1 = pmuOK ? pmuRead(0x00) : -1;
+  if (st1 >= 0) {
+    status = (st1 & (1 << 5)) ? 0x20 : 0x00; // Bit 5 represents VBUS/external power
   }
   idlePowerSupplyUpdate(&idlePowerSupply, now, status);
   // Unplugging / recovering a valid battery-only reading starts a full interval.

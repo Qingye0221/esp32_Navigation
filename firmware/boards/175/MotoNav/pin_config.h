@@ -38,3 +38,8 @@ const int SDMMC_CLK = 2;
 const int SDMMC_CMD = 1;
 const int SDMMC_DATA = 3;
 const int SDMMC_CS = 41;
+
+// 用户按键：微雪 175C 无板载 A/B 实体键（交互靠触摸）。
+// 定义到未占用的 GPIO，上拉后恒为高 = 无按键，避免误触启动脚 GPIO0。
+#define BTN_A 47
+#define BTN_B 48

@@ -25,6 +25,26 @@ static inline int16_t rd16(const uint8_t *p) { return (int16_t)(p[0] | (p[1] << 
 static inline uint16_t rdu16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 static inline int32_t rd32(const uint8_t *p) { return (int32_t)((uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24)); }
 
+// 行内纯色快速填充：32 位成对写，避免 gfx->drawFastHLine 的逐像素 16 位写与虚函数开销
+static inline __attribute__((optimize("O3"))) void fbClear(uint16_t *fb, uint16_t c) {
+  if (!fb) return;
+  uint32_t v = ((uint32_t)c << 16) | (uint32_t)c;
+  uint32_t *p = (uint32_t *)fb;
+  int n = (LCD_WIDTH * LCD_HEIGHT) / 2;
+  for (int i = 0; i < n; i++) p[i] = v;
+}
+
+static inline __attribute__((always_inline)) void fbFillSpan(uint16_t *row, int x0, int x1, uint16_t color) {
+  if (x0 > x1) return;
+  uint16_t *p = row + x0;
+  int n = x1 - x0 + 1;
+  if (((uintptr_t)p & 2u) && n > 0) { *p++ = color; n--; }
+  uint32_t v = ((uint32_t)color << 16) | (uint32_t)color;
+  uint32_t *p32 = (uint32_t *)p;
+  while (n >= 2) { *p32++ = v; n -= 2; }
+  if (n) *(uint16_t *)p32 = color;
+}
+
 // ---- 大块数据接收（'M'）----
 struct Bulk {
   uint8_t *buf; uint32_t cap;
@@ -1446,34 +1466,19 @@ void batPoll() {
   unsigned long now = millis();
   if (batAt && now - batAt < 5000) return;
   batAt = now;
-  // StopWatch：M5PM1 读电池电压/输入电压/充电脚；电量按官方 UserDemo 的
-  // 3300-4200mV 线性映射 + 7:1 低通滤波（避免显示跳动）
-  uint16_t mv = 0, vin = 0;
-  uint8_t chgStat = 1;
-  bool vOK = StopWatchBoard::pm1.readVbat(&mv) == M5PM1_OK;
-  bool vinOK = StopWatchBoard::pm1.readVin(&vin) == M5PM1_OK;
-  StopWatchBoard::pm1.gpioGetInput(M5PM1_GPIO_NUM_2, &chgStat);
-  bool present = false;
-  int pct = -1;
-  if (vOK && mv >= 2800) {
-    present = true;
-    batMv = mv;
-    static uint16_t filt = 0;
-    filt = filt == 0 ? mv : (filt * 7 + mv + 4) / 8;
-    // 锂电池截止电压与实际容量曲线校准：3300mV(0%) ~ 4150mV(100%)，跨度 850mV
-    pct = (int)constrain((int32_t)(filt - 3300) * 100 / 850, 0, 100);
-  }
-  // v7.2 偶尔读不到电池：先沿用上次的电量，连续 3 次读不到才当成没接电池
-  static int missCnt = 0;
-  if (pct < 0) { if (batPct >= 0 && ++missCnt < 3) { pct = batPct; present = true; } }
-  else missCnt = 0;
-  // 充电中 = 有外部供电（Vin>4V）且 CHG_STAT 脚为低；插着 USB 只看 Vin
-  bool chg = present && vinOK && vin > 4000 && chgStat == 0;
-  bool usb = vinOK && vin > 4000;
-  // 充满状态处理：插着 USB、电压已达高位（>=4080mV）且硬件充电指示截止（chgStat != 0），直接置为 100%
-  if (usb && chgStat != 0 && pct >= 88 && batMv >= 4080) {
-    pct = 100;
-  }
+  // 微雪 1.75：AXP2101（0x34）直接读寄存器 —— 与微雪官方/能跑通的 HUD 固件一致
+  int st1 = pmuRead(0x00);
+  int st2 = pmuRead(0x01);
+  if (st1 < 0 || st2 < 0) return;
+  bool usb = (st1 & (1 << 5)) != 0;                       // VBUS 插入
+  bool present = (st1 & (1 << 3)) != 0;                   // 电池在位
+  bool chg = present && (((st2 >> 5) & 0x03) == 1);       // 充电中
+  int vh = pmuRead(0x34), vl = pmuRead(0x35);
+  if (vh >= 0 && vl >= 0) batMv = ((vh & 0x1F) << 8) | vl;
+  int soc = present ? pmuRead(0xA4) : -1;                 // AXP2101 电量百分比寄存器
+  int pct = (soc >= 0 && soc <= 100) ? soc : -1;
+  // 偶尔读不到电池：沿用上次电量
+  if (pct < 0 && batPct >= 0) pct = batPct;
   bool changed = pct != batPct || chg != batChg || usb != usbIn;
   batPct = pct; batChg = chg; usbIn = usb;
   if (mediaHid && changed && pct >= 0 && bleConnected) mediaHid->setBatteryLevel((uint8_t)constrain(pct, 0, 100));
@@ -1628,7 +1633,7 @@ void viceAAQuad(const float *px, const float *py, uint16_t color) {
     uint16_t *row = fb + y * LCD_WIDTH;
     for (int x = xa; x <= xb;) {
       if (x == ia && ia <= ib) {
-        gfx->drawFastHLine(x, y, ib - ia + 1, color);
+        fbFillSpan(row, x, ib, color);
         x = ib + 1; continue;
       }
       float sx = x + 0.5f;
@@ -1665,7 +1670,7 @@ void viceAACircle(float cx, float cy, float radius, uint16_t color) {
     uint16_t *row = fb + y * LCD_WIDTH;
     for (int x = xa; x <= xb;) {
       if (x == ia && ia <= ib) {
-        gfx->drawFastHLine(x, y, ib - ia + 1, color);
+        fbFillSpan(row, x, ib, color);
         x = ib + 1; continue;
       }
       float dx = x + 0.5f - cx;
@@ -2051,7 +2056,7 @@ void mapFillPoly(const float *xs, const float *ys, int n, uint16_t c) {
         int solidL = max(0, pL + 1);
         int solidR = min(LCD_WIDTH - 1, pR - 1);
         if (solidR >= solidL) {
-          gfx->drawFastHLine(solidL, y, solidR - solidL + 1, c);
+          fbFillSpan(row, solidL, solidR, c);
         }
         if (pR >= 0 && pR < LCD_WIDTH) {
           int alphaR = (int)((xR - (float)pR) * 256.0f + 0.5f);
@@ -3218,7 +3223,7 @@ void drawMapFrame() {
   float wk = sc / 0.6f;
   profT = micros();
   if (useRaster) drawRasterMap(cx, cy, sc, cs, sn);     // v2.5 天地图图片地图
-  else gfx->fillScreen(C_BLOCK);
+  else fbClear(gfx->getFramebuffer(), C_BLOCK);
   profMark(0);
   // 地图块里的要素（文件里已按：水面、绿地、细路 → 粗路 排好序）
   float lx = cx - mapOx, ly = cy - mapOy;

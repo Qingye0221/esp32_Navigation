@@ -10165,26 +10165,30 @@ static inline int smoothMeasureWidth(const SmoothFont &f, const char *s, bool ma
   return w;
 }
 
+__attribute__((optimize("O3")))
 static inline void smoothBlitGlyph(uint16_t *fb, int W, int H, const SmoothFont &f, int idx, int penX, int topY, uint16_t color) {
   const SmoothGlyph &g = f.glyphs[idx];
-  if (g.w == 0 || g.h == 0) return;
-  int gx0 = penX + g.xOff;
-  int gy0 = topY + g.yOff;
+  const int gw = g.w, gh = g.h;
+  if (gw == 0 || gh == 0) return;
+  const int gx0 = penX + g.xOff;
+  const int gy0 = topY + g.yOff;
+  // 先算好裁剪范围，内层循环不再逐像素判断越界
+  int cx0 = 0, cy0 = 0, cx1 = gw, cy1 = gh;
+  if (gx0 < 0) cx0 = -gx0;
+  if (gx0 + gw > W) cx1 = W - gx0;
+  if (gy0 < 0) cy0 = -gy0;
+  if (gy0 + gh > H) cy1 = H - gy0;
+  if (cx0 >= cx1 || cy0 >= cy1) return;
   const uint8_t *src = f.bitmap + g.offset;
-  int gw = g.w, gh = g.h;
-  for (int row = 0; row < gh; row++) {
-    int py = gy0 + row;
-    if (py < 0 || py >= H) continue;
-    uint16_t *dstRow = fb + py * W;
-    int rowPixOff = row * gw;
-    for (int col = 0; col < gw; col++) {
-      int px = gx0 + col;
-      if (px < 0 || px >= W) continue;
-      int pIdx = rowPixOff + col;
-      uint8_t byteVal = src[pIdx >> 1];
-      uint8_t a4 = (pIdx & 1) ? (byteVal & 0x0F) : (byteVal >> 4);
+  for (int row = cy0; row < cy1; row++) {
+    const int base = row * gw;
+    uint16_t *dst = fb + (gy0 + row) * W + gx0;
+    for (int col = cx0; col < cx1; col++) {
+      const int p = base + col;
+      const uint8_t byteVal = src[p >> 1];
+      const uint8_t a4 = ((p & 1) != 0) ? (byteVal & 0x0F) : (byteVal >> 4);
       if (a4 == 0) continue;
-      dstRow[px] = (a4 >= 15) ? color : smoothBlend565(dstRow[px], color, a4);
+      dst[col] = (a4 >= 15) ? color : smoothBlend565(dst[col], color, a4);
     }
   }
 }

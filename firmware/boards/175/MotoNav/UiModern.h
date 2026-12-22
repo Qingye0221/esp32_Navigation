@@ -1,5 +1,6 @@
 #pragma once
 #include <Arduino.h>
+#include "ArrowGuideBg.h"
 
 // =========================================================================
 // MotoNav Modern UI Framework (Glassmorphism & Anti-Aliased Vector Primitives)
@@ -375,15 +376,25 @@ static inline void drawThemedMapBackground() {
     aaDisc((float)CX, 120.0f, 3.0f, c_route);
     return;
   } else if (tid == ST_DRAGON) {
-    // 龙珠雷达：绿色同心网格圆与十字基准线
-    uint16_t gridCol = 0x04A0;
-    gfx->drawCircle(CX, CX, 72, gridCol);
-    gfx->drawCircle(CX, CX, 142, gridCol);
-    gfx->drawCircle(CX, CX, 206, gridCol);
-    gfx->drawFastHLine(0, CX, W, gridCol);
-    gfx->drawFastVLine(CX, 0, H, gridCol);
-    aaDisc((float)(CX + 62), (float)(CX - 56), 6.5f, 0xFFE0);
-    aaDisc((float)(CX - 78), (float)(CX + 48), 6.5f, 0xFFE0);
+    // 箭头指引（主题11）底图：用户提供的右转箭头图，缩小居中（168x139，4bit 灰度蒙版）
+    // 直接按蒙版把白色箭头抗锯齿混合到深色底上；不改动任何设置页 UI 元素
+    const int ox = (W - ARROW_BG_W) / 2;
+    const int oy = (H - ARROW_BG_H) / 2;
+    for (int y = 0; y < ARROW_BG_H; y++) {
+      uint16_t *row = fb + (oy + y) * W + ox;
+      for (int x = 0; x < ARROW_BG_W; x++) {
+        uint8_t byte = pgm_read_byte(&ARROW_BG_MASK[(y * ARROW_BG_W + x) >> 1]);
+        uint8_t a = ((x & 1) == 0) ? (byte >> 4) : (byte & 0x0F);
+        if (a == 0) continue;
+        uint16_t bgc = row[x];
+        uint32_t ia = 15 - a;
+        uint32_t r = (((bgc >> 11) & 0x1F) * ia + 31 * a + 7) / 15;
+        uint32_t g = (((bgc >> 5)  & 0x3F) * ia + 63 * a + 7) / 15;
+        uint32_t b = ((bgc & 0x1F)         * ia + 31 * a + 7) / 15;
+        row[x] = (uint16_t)((r << 11) | (g << 5) | b);
+      }
+    }
+    return; // 主题 11 底图只有缩小箭头，不再叠加通用路线/白色车标三角/暗化
   } else if (tid == ST_BLUEPRINT) {
     // 蓝图：工程图纸微细白色方格
     for (int x = 22; x < W; x += 26) gfx->drawFastVLine(x, 0, H, 0x1A94);

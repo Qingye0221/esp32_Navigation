@@ -406,6 +406,7 @@ void handleText(const String &m) {
         }
       }
       themeIdx = t; navDirty = true;
+      mapOn = (t != ST_ARROW);   // 箭头指引：只显示大箭头，其余风格显示小地图
       if (page == 1) settingsDirty = true;
       if (page == 0 && !inNav) drawWaiting(waitSt);
       Preferences pr;
@@ -563,6 +564,7 @@ void handleText(const String &m) {
       }
     }
     if (page == 1 && !inNav && !sliding) drawSettingsPage();
+    else if (page == 0 && !inNav && !sliding) drawWaiting(waitSt);
     return;
   }
   if (m.startsWith("#TIME,")) {

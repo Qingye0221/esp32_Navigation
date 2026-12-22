@@ -1,8 +1,42 @@
 #pragma once
 #include <Arduino.h>
 #include <Preferences.h>
+#include <miniz.h>
 #include "UiModern.h"
 #include "LeanAngleMeter.h"
+#include "AzureSettingsBg.h"
+
+// 蔚蓝都市专属：设置页底图（App 预览图 theme_5 素材，zlib 压缩，解压一次常驻 PSRAM）
+static void drawAzureSettingsBg() {
+  static uint16_t *bg = nullptr;
+  static bool tried = false;
+  if (!tried) {
+    tried = true;
+    bg = (uint16_t *)heap_caps_malloc(AZURE_BG_RAW_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (bg) {
+      tinfl_decompressor *inf = (tinfl_decompressor *)malloc(sizeof(tinfl_decompressor));
+      bool ok = false;
+      if (inf) {
+        tinfl_init(inf);
+        size_t inB = sizeof(AZURE_BG_ZDATA), outB = AZURE_BG_RAW_BYTES;
+        tinfl_status res = tinfl_decompress(inf, AZURE_BG_ZDATA, &inB,
+            (uint8_t *)bg, (uint8_t *)bg, &outB,
+            TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+        free(inf);
+        ok = (res == TINFL_STATUS_DONE && outB == AZURE_BG_RAW_BYTES);
+      }
+      if (!ok) { heap_caps_free(bg); bg = nullptr; }
+    }
+  }
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb) return;
+  if (bg) {
+    memcpy(fb, bg, AZURE_BG_RAW_BYTES);
+  } else {
+    gfx->fillScreen(C_BLACK);
+    drawThemedMapBackground();
+  }
+}
 
 // 电量与手机状态全局引用
 extern int batPct;
@@ -185,12 +219,13 @@ static const uint8_t brightnessLevels[] = {64, 128, 192, 255};
 static const char* const brightnessLabels[] = {"25%", "50%", "75%", "100%"};
 static int brightnessIdx = 2; // 默认 75% (192)
 
-// 2. 地图主题样式（与 App 严格一致的 4 款核心主题）
-// 1: 罪恶都市(默认), 0: 原版, 5: 极简黑白, 11: 龙珠雷达
+// 2. 地图主题样式（与 App 严格一致的核心主题；12: 活点地图暂隐藏）
+// 1: 阳光海岸(默认), 0: 原版, 5: 蔚蓝都市, 11: 箭头指引（只显示大箭头）
 #define SUPPORTED_THEME_N 4
 static const int supportedThemes[SUPPORTED_THEME_N] = {1, 0, 5, 11};
-static const char* const supportedThemeLabelsEn[SUPPORTED_THEME_N] = {"VICE CITY", "CLASSIC", "MINIMAL", "DRAGON"};
-static const char* const supportedThemeLabelsZh[SUPPORTED_THEME_N] = {"罪恶都市", "经典原版", "极简黑白", "龙珠雷达"};
+static const char* const supportedThemeLabelsEn[SUPPORTED_THEME_N] = {"SUNSHORE", "CLASSIC", "AZURE", "ARROW"};
+static const char* const supportedThemeLabelsZh[SUPPORTED_THEME_N] = {"阳光海岸", "原版", "蔚蓝都市", "箭头指引"};
+extern bool mapOn;   // 箭头指引时为 false（只显示大箭头），定义见 MapEngine.h
 extern int themeIdx;
 
 // 3. 屏幕重力旋转随动状态
@@ -272,7 +307,7 @@ static inline const char* getThemeDisplayLabel() {
   for (int i = 0; i < SUPPORTED_THEME_N; i++) {
     if (supportedThemes[i] == themeIdx) return isChineseLang ? supportedThemeLabelsZh[i] : supportedThemeLabelsEn[i];
   }
-  return isChineseLang ? "罪恶都市" : "VICE CITY";
+  return isChineseLang ? "阳光海岸" : "SUNSHORE";
 }
 
 // 绘制重力感应旋转校准界面（完整保留设置页背景与卡片全貌，实时呈现随动旋转效果，纯白基准十字线呈 90° 相交）
@@ -418,9 +453,10 @@ void drawSettingsPage() {
     return;
   }
 
-  // 1. 绘制统一沉稳的暗黑磨砂背景
+  // 1. 绘制统一沉稳的暗黑磨砂背景（蔚蓝都市换成专属底图）
   gfx->fillScreen(C_BLACK);
-  drawThemedMapBackground();
+  if (themeIdx == ST_MINIMAL) drawAzureSettingsBg();
+  else drawThemedMapBackground();
 
   // 2. 顶部极简毛玻璃药丸标题
   const int titleW = 150;
@@ -582,6 +618,7 @@ void settingsPageTap(int x, int y) {
       }
       curPos = (curPos + 1) % SUPPORTED_THEME_N;
       themeIdx = supportedThemes[curPos];
+      mapOn = (themeIdx != ST_ARROW);   // 箭头指引 = 只显示大箭头
 
       Preferences pr;
       if (pr.begin("motonav", false)) {

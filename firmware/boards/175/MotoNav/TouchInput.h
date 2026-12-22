@@ -3,7 +3,6 @@ extern int coverFlySpeed;
 #pragma once
 #include <Arduino.h>
 #include "TouchDrvCSTXXX.hpp"
-#include "BoardStopWatchInit.h"
 #include "AlongBanner.h"
 
 // ================= v5.1 来电显示 =================
@@ -15,7 +14,7 @@ unsigned long callAt = 0, callSeenAt = 0;
 
 // v5.2 触屏接电话：按住任意位置 HOLD_MS 毫秒 → 发 "T,A" 给手机（v6.9 800 → 200）
 #define HOLD_MS 200
-TouchDrvCST816 touch;   // StopWatch：CST820B（chipId 0xB7）属于 CST816 族；微雪 1.75 的 CST9217 才用 CST92xx
+TouchDrvCST92xx touch;  // 微雪 1.75：CST9217 触摸芯片，I2C 地址 0x5A
 bool touchOK = false;
 unsigned long touchHoldAt = 0, touchLastSeen = 0;
 float touchHold = 0;                 // 0~1 按住的进度
@@ -29,18 +28,23 @@ volatile bool touchIrq = false;
 void IRAM_ATTR onTouchIrq() { touchIrq = true; }
 
 void touchInit() {
-  StopWatchBoard::tpReset();      // StopWatch：触摸复位在 M5IOE1 上，按官方时序手动来一次
+  // 微雪 1.75：CST9217 触摸复位走原生 GPIO（TP_RESET=40），按官方时序拉低再拉高
+  pinMode(TP_RESET, OUTPUT);
+  digitalWrite(TP_RESET, LOW);
+  delay(30);
+  digitalWrite(TP_RESET, HIGH);
+  delay(50);
   touch.setPins(TP_RESET, TP_INT);
-  touchOK = touch.begin(Wire, 0x15, IIC_SDA, IIC_SCL);   // StopWatch CST820B 地址 0x15（微雪 CST9217 是 0x5A）
+  touchOK = touch.begin(Wire, 0x5A, IIC_SDA, IIC_SCL);   // CST9217 地址 0x5A
   if (!touchOK) {
-    // M5IOE1 初始化会把总线提到 400kHz，CST820 保守按 100kHz 跑——降速重试一次（换料批次时留个后手）
     Wire.setClock(100000);
     delay(50);
-    StopWatchBoard::tpReset();
-    touchOK = touch.begin(Wire, 0x15, IIC_SDA, IIC_SCL);
+    touchOK = touch.begin(Wire, 0x5A, IIC_SDA, IIC_SCL);
   }
   Serial.println(touchOK ? "touch ok" : "touch not found");
   if (touchOK) {
+    touch.setMaxCoordinates(LCD_WIDTH, LCD_HEIGHT);
+    // 与验证过的 175C 固件一致：不做镜像翻转（CST9217 原生坐标即正确）
     pinMode(TP_INT, INPUT_PULLUP);
     attachInterrupt(TP_INT, onTouchIrq, FALLING);   // v5.3
   }

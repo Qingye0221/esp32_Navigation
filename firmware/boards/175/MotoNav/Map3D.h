@@ -244,7 +244,7 @@ void raster3DRows(int y0, int y1, int step) {
       int alpha = (horYi > 0) ? (y * 255 / horYi) : 255;
       if (alpha < 0) alpha = 0; else if (alpha > 255) alpha = 255;
       uint16_t skyC = blendF(skyTop, skyBot, (uint8_t)alpha);
-      for (int x = xa; x <= xb; x++) row[x] = skyC;
+      fbFillSpan(row, xa, xb, skyC);
       continue;
     }
 
@@ -306,8 +306,8 @@ void raster3DRows(int y0, int y1, int step) {
           col = pal[i00];
         } else {
           uint32_t ax = (U >> 11) & 31, ay = (V >> 11) & 31;
-          if (!useSmoothRow || ui < 1 || vi < 1 ||
-              !trySmoothEdgeFast(fBuf, fBW, ui, vi, i00, i10, i01, i11, ax, ay, pal, edgeGain, col)) {
+          // 175 板 MapEngine 为旧版采样内核，无 trySmoothEdgeFast；统一走双线性回退（功能不变，边缘略少平滑）
+          if (true) {
             uint32_t c00 = rasRgbSpread(pal[i00]), c10 = rasRgbSpread(pal[i10]);
             uint32_t c01 = rasRgbSpread(pal[i01]), c11 = rasRgbSpread(pal[i11]);
             uint32_t top = ((c00 * (32 - ax) + c10 * ax) >> 5) & 0x07E0F81Fu;
@@ -389,7 +389,7 @@ static inline void fillConvexPoly3D(uint16_t *fb, const float *xs, const float *
         }
         int solidL = max(cxa, pL + 1);
         int solidR = min(cxb, pR - 1);
-        for (int x = solidL; x <= solidR; x++) row[x] = color;
+        if (solidR >= solidL) fbFillSpan(row, solidL, solidR, color);
         if (pR >= cxa && pR <= cxb) {
           int alphaR = (int)((xr - (float)pR) * 256.0f + 0.5f);
           if (alphaR > 0) row[pR] = (alphaR >= 256) ? color : blendF(row[pR], color, (uint32_t)alphaR);

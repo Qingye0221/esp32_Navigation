@@ -268,6 +268,7 @@
 #include "HidMediaKeys.h"
 #include "AppleMediaClient.h"
 #include "ScreenRotationCommand.h"
+#include "RtcRX8130.h"         // 175 板无硬件 RTC：仅保留纯时间函数/时区适配
 #include <BLESecurity.h>       // v6.5 配对验证
 #include <miniz.h>            // 罪恶都市轮廓：仅接收地图时解压
 #include "BootAnimation.h"
@@ -397,13 +398,11 @@ void setup() {
   applyTimezone(bootTzOffset);
 
   Wire.begin(IIC_SDA, IIC_SCL);
-  StopWatchBoard::init();   // StopWatch：M5IOE1 上电（屏电源/OLED复位/触摸复位），必须先于 touchInit/gfx->begin
-  RtcRX8130::begin();
-  RtcRX8130::syncToSystemTime();
-  LeanAngleMeter::begin();
-  touchInit();                                         // v5.2 触摸屏
-  batInit();                                           // v6.8 电源芯片（电量）
-  pinMode(BTN_A, INPUT_PULLUP);                        // StopWatch：用户按键 A/B（上拉、按下为低）
+  // 微雪 1.75：屏由 Arduino_CO5300 用 LCD_RESET(39) 原生复位，无需 M5IOE1 上电。
+  // 移除 stopwatch 专属的 M5IOE1/RTC/BMI270 初始化（微雪板上无这些芯片）。
+  touchInit();                                         // CST9217 触摸屏（0x5A，原生 GPIO 复位）
+  batInit();                                           // AXP2101 电源芯片（电量）
+  pinMode(BTN_A, INPUT_PULLUP);                        // 用户按键 A/B（上拉、按下为低）
   pinMode(BTN_B, INPUT_PULLUP);
 
   // v2.3 读取保存的屏幕数据线速度（默认 40MHz，和官方示例一样）
@@ -829,6 +828,9 @@ void loop() {
       showLight, inNav, lightNow, trafficLightLab.valid(lightNow), conn, page, sliding, pairOn, callOn, fxOn, staleShown);
   }
   lightShown = showLight;
+
+  // 待机页插画动画：READY 时约 10fps 重绘，NO LINK 静止第一帧
+  homeAnimTick(showLight || callOn || pairOn || fxOn || staleShown || routePickerOpen);
 
   // animateCat removed for modern UI
 
