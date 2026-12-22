@@ -578,7 +578,34 @@ void idlePowerOffShutdown() {
   esp_deep_sleep_start();
 }
 
+// 电源键（AXP2101 PWRON）长按 2s：PKEY 长按 IRQ 触发后立即软件关机；
+// 硬件 OFFLEVEL 4s 作为兜底。开机时按住的那次不触发（等检测到松手后才武装）。
+void pwrKeyPoll() {
+  if (!pmuOK) return;
+  static uint32_t lastAt = 0;
+  static bool armed = false;
+  uint32_t now = millis();
+  if (now - lastAt < 80) return;
+  lastAt = now;
+  int st = pmuRead(0x49);
+  if (st < 0) return;
+  const bool rel = (st & 0x02) != 0;      // Power-on negative edge（松手）
+  const bool lp = (st & 0x04) != 0;       // Power-on long press（按住达到 IRQLEVEL=2s）
+  if (rel || lp) {
+    Wire.beginTransmission(PMU_ADDR);
+    Wire.write(0x49);
+    Wire.write((uint8_t)((rel ? 0x02 : 0) | (lp ? 0x04 : 0)));   // RW1C 清标志
+    Wire.endTransmission();
+  }
+  if (lp && armed) {
+    Serial.println("PWR long-press: powering off");
+    idlePowerOffShutdown();
+  }
+  if (rel) armed = true;
+}
+
 void loop() {
+  pwrKeyPoll();
   hidMediaTick();                                      // press/release without blocking navigation
   static uint32_t lyricConnectionEpoch = 0;
   if (lyricConnectionEpoch != mediaConnectionEpoch) {

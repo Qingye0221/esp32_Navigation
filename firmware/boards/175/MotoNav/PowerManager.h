@@ -46,14 +46,25 @@ void batInit() {
     Wire.write((uint8_t)((pwroffEn | 0x02) & ~0x01));
     Wire.endTransmission();
   }
-  // 长按关机时间：REG 0x27 bits3:2，00=4s 01=6s 10=8s 11=10s（默认 6s），改为 4s 更顺手。
+  // 长按关机时间：REG 0x27 bits3:2=OFFLEVEL（00=4s 01=6s 10=8s 11=10s），
+  // 硬件 4s 兜底；bits5:4=IRQLEVEL（00=1s 01=1.5s 10=2s 11=2.5s），设 2s 触发 PKEY 长按中断，
+  // 由固件在 2s 时立即执行软件关机，手感更利落。
   int keyCtrl = pmuRead(0x27);
   if (keyCtrl >= 0) {
     Wire.beginTransmission(PMU_ADDR);
     Wire.write(0x27);
-    Wire.write((uint8_t)(keyCtrl & ~0x0C));
+    Wire.write((uint8_t)((keyCtrl & ~0x3C) | 0x20));
     Wire.endTransmission();
   }
+  // 使能 PKEY 长按中断 + 正/负边沿中断（负边沿用来识别松手，避免开机按住的那次误关机）
+  pmuSetBit(0x41, 2);
+  pmuSetBit(0x41, 1);
+  pmuSetBit(0x41, 0);
+  // 清掉开机按键遗留的中断标志
+  Wire.beginTransmission(PMU_ADDR);
+  Wire.write(0x49);
+  Wire.write((uint8_t)0x06);
+  Wire.endTransmission();
   Serial.printf("AXP2101 PMIC=1 chipId=0x%02X PWROFF_EN=0x%02X KEYCTRL=0x%02X CFG=0x%02X\n",
                 pmuRead(0x03), pmuRead(0x22), pmuRead(0x27), pmuRead(0x10));
 }
