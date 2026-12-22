@@ -756,16 +756,12 @@ void loop() {
       }
     } else {
       // 非导航状态：
-      idlePowerPollSupply();
-      const bool isExtPower = idlePowerSupply.sampled && !idlePowerSupply.batteryOnly;
-      if (!isExtPower) {
-        // 电池待机情况下：5 分钟无互动操作且无连接，彻底关闭电源
-        if (idleMs >= 300000UL && !bleConnected) {
-          Serial.println("[Companion] Battery standby: 5 min idle without connection -> Power off/Shutdown");
-          idlePowerOffShutdown();
-        }
+      // 自动休眠按设置页「自动休眠」时长执行；0 = 常亮，永不自动关机
+      const uint32_t sleepMs = settingsSleepTimeoutMs();
+      if (sleepMs != 0 && idleMs >= sleepMs) {
+        Serial.println("[Companion] Idle timeout reached -> Power off/Shutdown");
+        idlePowerOffShutdown();
       }
-      // 接电情况下：永不休眠，持续运行伴侣表情
     }
   }
 
@@ -850,21 +846,25 @@ void loop() {
     frameIsMap = false;
   }
   idlePowerPollSupply();
-  // 导航中永远不能关机；伴侣模式(page == 4)由伴侣生命周期独立管理 5 分钟超时关机；
+  // 导航中永远不能关机；自动休眠时长由设置页「自动休眠」决定（3/5/10 分钟，0 = 常亮）；
+  // 伴侣模式(page == 4)由伴侣生命周期独立管理超时关机；
   // 停车寻车信标模式(pkBeaconArmed || pkBeaconSleeping)由 ParkingBeacon 独立管理超时与低电关机
   const bool navigating = inNav || cruiseOn || pkBeaconArmed || pkBeaconSleeping || pkCountdownActive ||
       idlePowerOffNavigationActive(bleConnected && bleAuthed, inNav, cruiseOn, navDir == "A");
   const bool interacting = pairOn || pairReq || callOn || touchDown || dragging || sliding || (page == 4);
-  const bool due = !inNav && idlePowerOffDueOnBattery(&idlePowerOffTimer, millis(), navigating, interacting, &idlePowerSupply);
+  const uint32_t sleepMs = settingsSleepTimeoutMs();
+  const bool due = !inNav && (sleepMs != 0) &&
+      idlePowerOffDueWithTimeout(&idlePowerOffTimer, millis(), navigating, interacting, sleepMs);
   if (due) {
     bool queued;
     portENTER_CRITICAL(&mux);
     queued = rxTail != rxHead;
     portEXIT_CRITICAL(&mux);
     if (!queued) {
-      // Never decide from the 5-second battery UI cache. Re-read at the deadline.
+      // Re-check at the deadline (also covers power-source changes).
       idlePowerPollSupply(true);
-      if (!inNav && idlePowerOffDueOnBattery(&idlePowerOffTimer, millis(), navigating, interacting, &idlePowerSupply))
+      if (!inNav && (sleepMs != 0) &&
+          idlePowerOffDueWithTimeout(&idlePowerOffTimer, millis(), navigating, interacting, sleepMs))
         idlePowerOffShutdown();
     }
   }

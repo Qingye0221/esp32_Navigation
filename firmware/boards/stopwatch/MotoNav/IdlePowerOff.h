@@ -60,6 +60,18 @@ static inline bool idlePowerOffDueOnBattery(IdlePowerOffTimer *timer, uint32_t n
                         interacting || !idlePowerSupplyAllowsOff(supply, now));
 }
 
+/* 用户设置的自动休眠时长（来自设置页 autosleep）：timeoutMs == 0 表示常亮，永不自动关机；
+   非 0 时按设定时长到期，导航中或交互中仍续期。 */
+static inline bool idlePowerOffDueWithTimeout(IdlePowerOffTimer *timer, uint32_t now,
+                                              bool navigating, bool interacting,
+                                              uint32_t timeoutMs) {
+  if (timeoutMs == 0 || !timer->armed || navigating || interacting) {
+    idlePowerOffReset(timer, now);
+    return false;
+  }
+  return (uint32_t)(now - timer->since) >= timeoutMs;
+}
+
 /* StopWatch：断连（no link）满 2 分钟 → 真关机（M5PM1 shutdown，PWR 键再开机）。 */
 #define LINK_OFF_POWER_OFF_MS UINT32_C(120000)
 

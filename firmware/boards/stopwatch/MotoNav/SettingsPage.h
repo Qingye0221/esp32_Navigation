@@ -239,6 +239,11 @@ static const char* const sleepLabelsEn[] = {"3 MIN", "5 MIN", "10 MIN", "NEVER"}
 static const char* const sleepLabelsZh[] = {"3分钟", "5分钟", "10分钟", "常亮"};
 static int sleepIdx = 1; // 默认 5 分钟
 
+/** 当前自动休眠时长（毫秒）；0 = 常亮，永不自动关机 */
+inline uint32_t settingsSleepTimeoutMs() {
+  return sleepTimeouts[sleepIdx] * UINT32_C(1000);
+}
+
 inline void syncBrightnessFromPhone(int b) {
   b = constrain(b, 5, 255);
   for (int i = 0; i < 4; i++) {
