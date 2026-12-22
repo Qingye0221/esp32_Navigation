@@ -30,14 +30,32 @@ void pmuSetBit(uint8_t reg, uint8_t bit) {
 }
 
 // 开机时调一次：微雪 1.75 的 AXP2101（0x34），与验证过的 175C 固件一致。
-// 只打开电量计、电池检测、电池电压测量，不动任何供电设置。
+// 打开电量计、电池检测、电池电压测量；并配置电源键长按关机。
 void batInit() {
   pmuOK = pmuRead(0x00) >= 0;
   if (!pmuOK) { Serial.println("AXP2101 not found"); return; }
   pmuSetBit(0x18, 3);   // 电量计（0xA4 电量百分比依赖此位）
   pmuSetBit(0x68, 0);   // 电池检测
   pmuSetBit(0x30, 0);   // 电池电压测量
-  Serial.printf("AXP2101 PMIC=1 chipId=0x%02X\n", pmuRead(0x03));
+  // 电源键（PWRON）长按关机：REG 0x22 bit1=1 使能 PWRON>OFFLEVEL 作为关机源，
+  // bit0=0 选择“关机”而非“重启”。该位复位默认来自 EFUSE，可能未使能，必须显式打开。
+  int pwroffEn = pmuRead(0x22);
+  if (pwroffEn >= 0) {
+    Wire.beginTransmission(PMU_ADDR);
+    Wire.write(0x22);
+    Wire.write((uint8_t)((pwroffEn | 0x02) & ~0x01));
+    Wire.endTransmission();
+  }
+  // 长按关机时间：REG 0x27 bits3:2，00=4s 01=6s 10=8s 11=10s（默认 6s），改为 4s 更顺手。
+  int keyCtrl = pmuRead(0x27);
+  if (keyCtrl >= 0) {
+    Wire.beginTransmission(PMU_ADDR);
+    Wire.write(0x27);
+    Wire.write((uint8_t)(keyCtrl & ~0x0C));
+    Wire.endTransmission();
+  }
+  Serial.printf("AXP2101 PMIC=1 chipId=0x%02X PWROFF_EN=0x%02X KEYCTRL=0x%02X CFG=0x%02X\n",
+                pmuRead(0x03), pmuRead(0x22), pmuRead(0x27), pmuRead(0x10));
 }
 
 // 微雪 1.75：AXP2101 状态寄存器 bit5 = VBUS 外部供电。

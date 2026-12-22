@@ -642,6 +642,7 @@ void settingsPageTap(int x, int y) {
     case 3: { // 待机休眠
       sleepIdx = (sleepIdx + 1) % 4;
       uint32_t s = sleepTimeouts[sleepIdx];
+      idlePowerOffReset(&idlePowerOffTimer, millis());   // 从切换时刻重新计时
       Preferences pr;
       if (pr.begin("motonav", false)) {
         pr.putInt("autosleep", s);

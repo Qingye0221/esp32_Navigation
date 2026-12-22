@@ -792,7 +792,9 @@ void loop() {
   const bool navigating = inNav || cruiseOn || idlePowerOffNavigationActive(
       bleConnected && bleAuthed, inNav, cruiseOn, navDir == "A");
   const bool interacting = pairOn || pairReq || callOn || touchDown || dragging || sliding;
-  const bool due = !inNav && idlePowerOffDueOnBattery(&idlePowerOffTimer, millis(), navigating, interacting, &idlePowerSupply);
+  // 设置页“自动休眠”：3/5/10 分钟或常亮（0=禁用）
+  const uint32_t idleTimeoutMs = (uint32_t)sleepTimeouts[sleepIdx] * 1000UL;
+  const bool due = !inNav && idlePowerOffDueForOnBattery(&idlePowerOffTimer, millis(), navigating, interacting, &idlePowerSupply, idleTimeoutMs);
   if (due) {
     bool queued;
     portENTER_CRITICAL(&mux);
@@ -801,7 +803,7 @@ void loop() {
     if (!queued) {
       // Never decide from the 5-second battery UI cache. Re-read at the deadline.
       idlePowerPollSupply(true);
-      if (!inNav && idlePowerOffDueOnBattery(&idlePowerOffTimer, millis(), navigating, interacting, &idlePowerSupply))
+      if (!inNav && idlePowerOffDueForOnBattery(&idlePowerOffTimer, millis(), navigating, interacting, &idlePowerSupply, idleTimeoutMs))
         idlePowerOffShutdown();
     }
   }
