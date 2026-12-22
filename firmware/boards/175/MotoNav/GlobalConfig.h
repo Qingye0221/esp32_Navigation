@@ -174,6 +174,16 @@ uint32_t lastCoverTapAt = 0;                  // 上次封面点击时间 (双�
 bool coverPendingSingleTap = false;           // 单击等待延迟判定
 int coverSlideDx = 0;                         // 封面水平位移 (拖动与离开动画)
 int coverFlySpeed = 0;                        // 封面飞出动画速度 (+向右, -向左, 0无动画)
+int8_t coverSwitchDir = 0;                    // 切歌过渡方向 (-1下一曲左出右进, +1上一曲右出左进, 0空闲)
+uint32_t coverSwitchUntil = 0;                // 切歌等待新封面的超时兜底时间戳
+bool coverBgDirty = true;                     // 封面变更后需重建全屏氛围背景缓存
+uint16_t coverAccentColor = 0x07FF;           // 专辑封面提取的高亮主题色 (同步进度条等)
+int coverW = 0, coverH = 0;                   // 当前已解码专辑封面实际宽高 (支持 180/206)
+uint32_t musicLikeLockUntil = 0;              // 点赞乐观状态保护截止时间 (防旧回显闪烁)
+bool musicLikePending = false;                // 是否正在等待手机端同步 Like 状态
+bool musicLikeTarget = false;                 // 等待同步的目标 Like 状态
+uint32_t musicLikePendingUntil = 0;           // 等待同步超时兜底时间戳
+uint32_t musicPlayLockUntil = 0;              // 播放/暂停乐观状态保护截止时间
 // HID adds a second GATT service to the existing authenticated navigation connection.
 bool hidMusicMode = false;                  // persisted by #HM,0/1; Android explicitly selects 0
 BLEHIDDevice *mediaHid = nullptr;

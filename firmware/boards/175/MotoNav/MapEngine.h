@@ -1,5 +1,6 @@
 #pragma once
 #include <Arduino.h>
+#include <rom/tjpgd.h>
 #include "RasterContinuity.h"
 #include "CameraIcons.h"
 #include "AlongBanner.h"
@@ -51,8 +52,8 @@ struct Bulk {
   int id; uint32_t total; uint16_t parts; uint16_t got; bool done;
   uint8_t mask[512];        // 每片一位，最多 4096 片
 };
-#define COVER_MAX_BYTES (48 * 1024)
-#define COVER_SIZE 180
+#define COVER_MAX_BYTES (64 * 1024)
+#define COVER_SIZE 206
 #define COVER_BUF_BYTES (COVER_SIZE * COVER_SIZE * 2)
 
 uint16_t *coverBuf = nullptr;
@@ -1338,12 +1339,86 @@ void drawJunctionCrossCard(float prog) {
 
 static tinfl_decompressor *coverInflater = nullptr;
 
+struct CoverJpgCtx {
+  const uint8_t *data;
+  size_t len;
+  size_t pos;
+  int dstW;
+  int dstH;
+};
+
+static UINT coverJpgIn(JDEC *jd, BYTE *buff, UINT nbyte) {
+  CoverJpgCtx *ctx = (CoverJpgCtx *)jd->device;
+  size_t remain = (ctx->pos < ctx->len) ? (ctx->len - ctx->pos) : 0;
+  if (nbyte > remain) nbyte = (UINT)remain;
+  if (buff && nbyte > 0) memcpy(buff, ctx->data + ctx->pos, nbyte);
+  ctx->pos += nbyte;
+  return nbyte;
+}
+
+static UINT coverJpgOut(JDEC *jd, void *bitmap, JRECT *rect) {
+  CoverJpgCtx *ctx = (CoverJpgCtx *)jd->device;
+  const uint8_t *src = (const uint8_t *)bitmap;
+  int w = ctx->dstW;
+  int h = ctx->dstH;
+  for (int y = rect->top; y <= rect->bottom; y++) {
+    uint16_t *dstRow = (y >= 0 && y < h) ? &coverBuf[y * w] : nullptr;
+    for (int x = rect->left; x <= rect->right; x++) {
+      uint8_t r = src[0];
+      uint8_t g = src[1];
+      uint8_t b = src[2];
+      src += 3;
+      if (dstRow && x >= 0 && x < w) {
+        dstRow[x] = (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+      }
+    }
+  }
+  return 1;
+}
+
+static inline void onCoverDecoded(int w, int h) {
+  coverW = w;
+  coverH = h;
+  coverValid = true;
+  coverBgDirty = true;
+  // 若正处于切歌等待态，让新封面从对侧优雅滑入正中央（不再旧图闪回原位！）
+  if (coverSwitchDir != 0) {
+    coverSlideDx = (coverSwitchDir < 0) ? +260 : -260;
+    coverFlySpeed = (coverSwitchDir < 0) ? -28 : +28;
+    coverSwitchDir = 0;
+    coverSwitchUntil = 0;
+  }
+  musicDirty = true;
+}
+
 bool parseCover(const uint8_t *d, uint32_t total) {
-  if (!d || total < 42) return false;
+  if (!d || total < 10) return false;
   int w = d[0] | (d[1] << 8);
   int h = d[2] | (d[3] << 8);
+  uint16_t flags = d[4] | (d[5] << 8);
   if (w <= 0 || w > COVER_SIZE || h <= 0 || h > COVER_SIZE) return false;
 
+  // 新版真彩色 JPEG 协议 (FLAG_JPEG = 0x4000)：65,536 色 1:1 清晰画质
+  if (flags & 0x4000) {
+    uint32_t jpgLen = (uint32_t)d[6] | ((uint32_t)d[7] << 8) | ((uint32_t)d[8] << 16) | ((uint32_t)d[9] << 24);
+    if (jpgLen == 0 || 10 + jpgLen > total) return false;
+    if (!coverBuf) coverBuf = (uint16_t *)ps_calloc(1, COVER_BUF_BYTES);
+    if (!coverBuf) return false;
+
+    static void *jpgWork = nullptr;
+    if (!jpgWork) jpgWork = malloc(4096);
+    if (!jpgWork) return false;
+
+    JDEC jdec;
+    CoverJpgCtx ctx = { d + 10, jpgLen, 0, w, h };
+    if (jd_prepare(&jdec, coverJpgIn, jpgWork, 4096, &ctx) != JDR_OK) return false;
+    if (jd_decomp(&jdec, coverJpgOut, 0) != JDR_OK) return false;
+    onCoverDecoded(w, h);
+    return true;
+  }
+
+  // 向下兼容旧版 16 色调色板 RLE + Deflate 协议
+  if (total < 42) return false;
   for (int i = 0; i < 16; i++) {
     coverPalette[i] = d[6 + i * 2] | (d[7 + i * 2] << 8);
   }
@@ -1401,8 +1476,7 @@ bool parseCover(const uint8_t *d, uint32_t total) {
 
   free(rleBuf);
   if (outIdx >= totalPix) {
-    coverValid = true;
-    musicDirty = true;
+    onCoverDecoded(w, h);
     return true;
   }
   return false;

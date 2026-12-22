@@ -68,7 +68,17 @@ void handleText(const String &m) {
     int dur = 0, pos = 0;
     int count = sscanf(m.c_str(), "#Z,%d,%d,%d,%d,%d", &have, &play, &actions, &dur, &pos);
     if (count >= 3) {
-      if (!hidMusicMode) { musicHave = have != 0; musicPlaying = play != 0; musicActions = actions & 7; }
+      if (!hidMusicMode) {
+        musicHave = have != 0;
+        bool incomingPlaying = (play != 0);
+        if (musicPlayLockUntil && (int32_t)(millis() - musicPlayLockUntil) < 0) {
+          if (incomingPlaying == musicPlaying) musicPlayLockUntil = 0;
+        } else {
+          musicPlayLockUntil = 0;
+          musicPlaying = incomingPlaying;
+        }
+        musicActions = actions & 7;
+      }
       if (count >= 5) {
         musicDuration = (uint32_t)max(0, dur);
         musicPos = (uint32_t)max(0, pos);
@@ -84,8 +94,25 @@ void handleText(const String &m) {
     return;
   }
   if (m.startsWith("#MLK,")) {
-    musicLiked = (m.charAt(5) == '1');
-    musicDirty = true;
+    bool incomingLiked = (m.charAt(5) == '1');
+    if (musicLikePending) {
+      if (incomingLiked == musicLikeTarget) {
+        musicLikePending = false;
+        musicLikePendingUntil = 0;
+        musicLiked = incomingLiked;
+        musicDirty = true;
+      }
+      return;
+    }
+    if (musicLikeLockUntil && (int32_t)(millis() - musicLikeLockUntil) < 0) {
+      if (incomingLiked == musicLiked) {
+        musicLikeLockUntil = 0;
+      }
+    } else {
+      musicLikeLockUntil = 0;
+      musicLiked = incomingLiked;
+      musicDirty = true;
+    }
     return;
   }
   if (m.startsWith("#MRP,")) {
@@ -535,6 +562,8 @@ void handleText(const String &m) {
   if (m.startsWith("#ZCOV,")) {
     if (m.charAt(6) == '0') {
       coverValid = false;
+      coverW = 0; coverH = 0;
+      coverBgDirty = true;
       musicDirty = true;
     }
     return;

@@ -3,15 +3,24 @@
 
 extern uint16_t *coverBuf;
 extern bool coverValid;
+extern int coverW;
+extern int coverH;
+extern bool coverBgDirty;
+extern uint16_t coverAccentColor;
+extern int8_t coverSwitchDir;
 extern uint32_t musicDuration;
 extern uint32_t musicPos;
 extern uint32_t musicPosAt;
 extern bool musicLiked;
+extern bool musicLikePending;
+extern bool musicLikeTarget;
 extern uint8_t musicRepeatMode;
 extern int8_t musicVolume;
 extern bool volSliding;
 extern uint32_t volActiveUntil;
 extern int coverSlideDx;
+
+static uint16_t *coverBgBuf = nullptr;
 
 static inline void formatMusicTime(uint32_t sec, char *buf, size_t len) {
   uint32_t m = sec / 60;
@@ -19,9 +28,73 @@ static inline void formatMusicTime(uint32_t sec, char *buf, size_t len) {
   snprintf(buf, len, "%02lu:%02lu", (unsigned long)m, (unsigned long)s);
 }
 
-// 绘制暗色半透明氛围背景：将 180x180 专辑封面拉伸至 466x466 全屏并暗化
+// 预渲染 466x466 专辑氛围背景缓存：保留原图纹理并暗化约 28%（三通道独立缩放防偏蓝），同时提取主题高亮色
+static void rebuildCoverBgCache() {
+  coverBgDirty = false;
+  if (!coverValid || coverBuf == nullptr || coverW <= 0 || coverH <= 0) {
+    coverAccentColor = 0x07FF;
+    return;
+  }
+  if (!coverBgBuf) {
+    coverBgBuf = (uint16_t *)ps_malloc(LCD_WIDTH * LCD_HEIGHT * sizeof(uint16_t));
+  }
+  if (!coverBgBuf) return;
+
+  // 1. 采样统计封面主题色（用于进度条高亮同步）
+  uint64_t sumR = 0, sumG = 0, sumB = 0, sumW = 0;
+  for (int y = 0; y < coverH; y += 4) {
+    const uint16_t *row = &coverBuf[y * coverW];
+    for (int x = 0; x < coverW; x += 4) {
+      uint16_t c = row[x];
+      int r = ((c >> 11) & 0x1F) * 255 / 31;
+      int g = ((c >> 5)  & 0x3F) * 255 / 63;
+      int b = (c & 0x1F)         * 255 / 31;
+      int mx = max(r, max(g, b));
+      int mn = min(r, min(g, b));
+      int sat = mx - mn;
+      int w = 4 + (sat * sat) / 64;
+      if (mx < 35) w = 1;
+      sumR += (uint64_t)r * w;
+      sumG += (uint64_t)g * w;
+      sumB += (uint64_t)b * w;
+      sumW += (uint64_t)w;
+    }
+  }
+  int domR = sumW ? (int)(sumR / sumW) : 40;
+  int domG = sumW ? (int)(sumG / sumW) : 90;
+  int domB = sumW ? (int)(sumB / sumW) : 140;
+  int domMax = max(domR, max(domG, domB));
+  if (domMax < 20) {
+    coverAccentColor = 0xCE79;
+  } else {
+    float boost = 235.0f / (float)domMax;
+    int accR = constrain((int)(domR * boost), 60, 255);
+    int accG = constrain((int)(domG * boost), 60, 255);
+    int accB = constrain((int)(domB * boost), 60, 255);
+    coverAccentColor = (uint16_t)(((accR >> 3) << 11) | ((accG >> 2) << 5) | (accB >> 3));
+  }
+
+  // 2. 保留原图纹理拉伸至 466x466，安全分离 RGB565 三通道暗化到约 28% 亮度（彻底杜绝偏蓝）
+  const int W = LCD_WIDTH;
+  const int H = LCD_HEIGHT;
+  for (int y = 0; y < H; y++) {
+    int srcY = (y * coverH) / H;
+    const uint16_t *srcRow = &coverBuf[srcY * coverW];
+    uint16_t *dstRow = &coverBgBuf[y * W];
+    for (int x = 0; x < W; x++) {
+      int srcX = (x * coverW) / W;
+      uint16_t c = srcRow[srcX];
+      uint32_t r = (((c >> 11) & 0x1F) * 72) >> 8;
+      uint32_t g = (((c >> 5)  & 0x3F) * 72) >> 8;
+      uint32_t b = ((c & 0x1F)         * 72) >> 8;
+      dstRow[x] = (uint16_t)((r << 11) | (g << 5) | b);
+    }
+  }
+}
+
+// 绘制暗色半透明氛围背景：直接高速拷贝预渲染的主题色模糊缓存
 static void drawCoverBackgroundDimmed() {
-  if (!coverValid || coverBuf == nullptr) {
+  if (!coverValid || coverBuf == nullptr || coverW <= 0 || coverH <= 0) {
     gfx->fillScreen(C_BLACK);
     return;
   }
@@ -30,20 +103,13 @@ static void drawCoverBackgroundDimmed() {
     gfx->fillScreen(C_BLACK);
     return;
   }
-  const int W = LCD_WIDTH;  // 466
-  const int H = LCD_HEIGHT; // 466
-  for (int y = 0; y < H; y++) {
-    int srcY = (y * 180) / H;
-    const uint16_t *srcRow = &coverBuf[srcY * 180];
-    uint16_t *dstRow = &fb[y * W];
-    for (int x = 0; x < W; x++) {
-      int srcX = (x * 180) / W;
-      uint16_t c = srcRow[srcX];
-      // 快速暗化到约 28% 亮度 (保留色相，与纯黑半透明混叠)
-      uint32_t rb = (c & 0xF81F) * 70;
-      uint32_t g  = (c & 0x07E0) * 70;
-      dstRow[x] = (uint16_t)(((rb >> 8) & 0xF81F) | ((g >> 8) & 0x07E0));
-    }
+  if (coverBgDirty || !coverBgBuf) {
+    rebuildCoverBgCache();
+  }
+  if (coverBgBuf) {
+    memcpy(fb, coverBgBuf, LCD_WIDTH * LCD_HEIGHT * sizeof(uint16_t));
+  } else {
+    gfx->fillScreen(C_BLACK);
   }
 }
 
@@ -108,25 +174,55 @@ static inline void drawHeartIcon(int cx, int cy, uint16_t color, bool filled) {
   }
 }
 
-// 将 180x180 的 coverBuf 高速等比放大绘制至 dstSize x dstSize (例如 206x206)
+// 绘制专辑封面：当源尺寸与目标尺寸一致 (206x206) 时 1:1 整行无损高速拷贝；否则双线性平滑缩放
 static void drawScaledCover(int dstX, int dstY, int dstSize) {
-  if (!coverBuf) return;
+  if (!coverBuf || coverW <= 0 || coverH <= 0) return;
   uint16_t *fb = gfx->getFramebuffer();
   if (!fb) return;
   const int W = LCD_WIDTH;
   const int H = LCD_HEIGHT;
-  const int srcSize = 180;
+
+  if (coverW == dstSize && coverH == dstSize) {
+    int x0 = max(0, -dstX);
+    int x1 = min(dstSize, W - dstX);
+    int copyW = x1 - x0;
+    if (copyW <= 0) return;
+    for (int y = 0; y < dstSize; y++) {
+      int py = dstY + y;
+      if (py < 0 || py >= H) continue;
+      memcpy(&fb[py * W + dstX + x0], &coverBuf[y * coverW + x0], copyW * sizeof(uint16_t));
+    }
+    return;
+  }
+
   for (int y = 0; y < dstSize; y++) {
     int py = dstY + y;
     if (py < 0 || py >= H) continue;
-    int srcY = (y * srcSize) / dstSize;
-    const uint16_t *srcRow = &coverBuf[srcY * srcSize];
+    int fy = (y * (coverH - 1) * 256) / max(1, dstSize - 1);
+    int sy0 = fy >> 8;
+    int sy1 = min(sy0 + 1, coverH - 1);
+    int wy = fy & 255;
+    int iwy = 256 - wy;
+    const uint16_t *row0 = &coverBuf[sy0 * coverW];
+    const uint16_t *row1 = &coverBuf[sy1 * coverW];
     uint16_t *dstRow = &fb[py * W];
     for (int x = 0; x < dstSize; x++) {
       int px = dstX + x;
       if (px < 0 || px >= W) continue;
-      int srcX = (x * srcSize) / dstSize;
-      dstRow[px] = srcRow[srcX];
+      int fx = (x * (coverW - 1) * 256) / max(1, dstSize - 1);
+      int sx0 = fx >> 8;
+      int sx1 = min(sx0 + 1, coverW - 1);
+      int wx = fx & 255;
+      int iwx = 256 - wx;
+      uint16_t c00 = row0[sx0], c10 = row0[sx1];
+      uint16_t c01 = row1[sx0], c11 = row1[sx1];
+      int r = ((((c00 >> 11) & 0x1F) * iwx + ((c10 >> 11) & 0x1F) * wx) * iwy +
+               (((c01 >> 11) & 0x1F) * iwx + ((c11 >> 11) & 0x1F) * wx) * wy) >> 16;
+      int g = ((((c00 >> 5)  & 0x3F) * iwx + ((c10 >> 5)  & 0x3F) * wx) * iwy +
+               (((c01 >> 5)  & 0x3F) * iwx + ((c11 >> 5)  & 0x3F) * wx) * wy) >> 16;
+      int b = (((c00 & 0x1F) * iwx + (c10 & 0x1F) * wx) * iwy +
+               ((c01 & 0x1F) * iwx + (c11 & 0x1F) * wx) * wy) >> 16;
+      dstRow[px] = (uint16_t)((r << 11) | (g << 5) | b);
     }
   }
 }
@@ -255,7 +351,9 @@ static void drawLyricsMode() {
 
   // 2. 歌词五行立体排布 (去掉进度条，文字放大两行，当前行支持横向平滑滚动)
   int yOffset = (int)lroundf(lyricScrollOffset);
-  bool hasLyrics = (imgs[12].show && imgs[12].showW > 0);
+  bool hasLyrics = (imgs[12].show && imgs[12].showW > 0) ||
+                   (imgs[13].show && imgs[13].showW > 0) ||
+                   (imgs[14].show && imgs[14].showW > 0);
 
   if (hasLyrics) {
     // 上上句歌词 (槽位 15)：字号微小，0x40 暗调
@@ -332,37 +430,56 @@ void drawMusic() {
 
   // 封面实际绘制坐标（随滑动/离开动画水平偏移）
   int drawCovX = covBaseX + coverSlideDx;
+  bool coverHiddenOut = (coverSwitchDir != 0 && abs(coverSlideDx) >= 310);
 
-  if (coverValid && coverBuf != nullptr) {
-    gfx->fillRoundRect(drawCovX - 2, covBaseY - 2, covSize + 4, covSize + 4, 14, 0x2124);
-    drawScaledCover(drawCovX, covBaseY, covSize);
-    gfx->drawRoundRect(drawCovX - 2, covBaseY - 2, covSize + 4, covSize + 4, 14, 0x5AEB);
-  } else {
-    // 拟物黑胶唱片
-    const int discR = 98;
-    const int discX = drawCovX + covSize / 2;
-    const int discY = covBaseY + covSize / 2;
-    aaDisc(discX, discY, discR, 0x10A2);
-    gfx->drawCircle(discX, discY, 78, 0x2124);
-    gfx->drawCircle(discX, discY, 56, 0x2124);
-    aaDisc(discX, discY, 36, 0x249F);
-    aaDisc(discX, discY, 10, C_BLACK);
-    gfx->drawCircle(discX, discY, 10, 0xDEFB);
+  if (!coverHiddenOut) {
+    if (coverValid && coverBuf != nullptr) {
+      gfx->fillRoundRect(drawCovX - 2, covBaseY - 2, covSize + 4, covSize + 4, 14, 0x2124);
+      drawScaledCover(drawCovX, covBaseY, covSize);
+      gfx->drawRoundRect(drawCovX - 2, covBaseY - 2, covSize + 4, covSize + 4, 14, 0x5AEB);
+    } else {
+      // 拟物黑胶唱片
+      const int discR = 98;
+      const int discX = drawCovX + covSize / 2;
+      const int discY = covBaseY + covSize / 2;
+      aaDisc(discX, discY, discR, 0x10A2);
+      gfx->drawCircle(discX, discY, 78, 0x2124);
+      gfx->drawCircle(discX, discY, 56, 0x2124);
+      aaDisc(discX, discY, 36, 0x249F);
+      aaDisc(discX, discY, 10, C_BLACK);
+      gfx->drawCircle(discX, discY, 10, 0xDEFB);
+    }
+
+    // 3. 嵌入专辑封面的播放/暂停按钮 (暂停时才显示大播放三角，半透明毛玻璃底座)
+    if (!musicPlaying && abs(coverSlideDx) < 60) {
+      int pcx = drawCovX + covSize / 2, pcy = covBaseY + covSize / 2;
+      drawTranslucentCircle(pcx, pcy, 32, 0x0000, 140);
+      gfx->fillTriangle(pcx - 9, pcy - 15, pcx - 9, pcy + 15, pcx + 15, pcy, C_WHITE);
+    }
+
+    // 4. 嵌入专辑封面右下角的 Like 按钮 (加大至 50px 纯黑半透明底座，等待手机同步时红色动态围绕描边)
+    const int likeX = drawCovX + covSize - 30;
+    const int likeY = covBaseY + covSize - 30;
+    drawTranslucentCircle(likeX, likeY, 25, 0x0000, 150);
+    if (musicLikePending) {
+      gfx->drawCircle(likeX, likeY, 25, 0x4800); // 暗红底环
+      float startDeg = (float)((millis() % 900) * 360) / 900.0f;
+      for (int i = 0; i <= 115; i += 4) {
+        float rad = (startDeg + i) * (float)M_PI / 180.0f;
+        uint16_t arcCol = (i > 85) ? 0xF800 : ((i > 45) ? 0xC800 : 0x8000);
+        int px = (int)lroundf(likeX + 25.0f * cosf(rad));
+        int py = (int)lroundf(likeY + 25.0f * sinf(rad));
+        gfx->drawPixel(px, py, arcCol);
+        int px2 = (int)lroundf(likeX + 24.0f * cosf(rad));
+        int py2 = (int)lroundf(likeY + 24.0f * sinf(rad));
+        gfx->drawPixel(px2, py2, arcCol);
+      }
+      drawHeartIcon(likeX, likeY, 0xF800, musicLiked);
+    } else {
+      gfx->drawCircle(likeX, likeY, 25, 0x39E7); // 精致微光半透明边框
+      drawHeartIcon(likeX, likeY, musicLiked ? 0xF800 : 0xCE79, musicLiked);
+    }
   }
-
-  // 3. 嵌入专辑封面的播放/暂停按钮 (暂停时才显示大播放三角，半透明毛玻璃底座)
-  if (!musicPlaying && abs(coverSlideDx) < 60) {
-    int pcx = drawCovX + covSize / 2, pcy = covBaseY + covSize / 2;
-    drawTranslucentCircle(pcx, pcy, 32, 0x0000, 140);
-    gfx->fillTriangle(pcx - 9, pcy - 15, pcx - 9, pcy + 15, pcx + 15, pcy, C_WHITE);
-  }
-
-  // 4. 嵌入专辑封面右下角的 Like 按钮 (加大至 50px 纯黑半透明底座，无论点亮与否背景绝不变红)
-  const int likeX = drawCovX + covSize - 30;
-  const int likeY = covBaseY + covSize - 30;
-  drawTranslucentCircle(likeX, likeY, 25, 0x0000, 150);
-  gfx->drawCircle(likeX, likeY, 25, 0x39E7); // 精致微光半透明边框
-  drawHeartIcon(likeX, likeY, musicLiked ? 0xF800 : 0xCE79, musicLiked);
 
   // 6. 歌曲进度条与大号时间数字 (下移至 Y: 270 ~ 302，宽度自适应放大)
   if (musicHave && musicDuration > 0) {
@@ -379,10 +496,11 @@ void drawMusic() {
     // 进度条背景
     gfx->fillRoundRect(barX, barY, barW, barH, 4, 0x2124);
 
-    // 进度指示
+    // 进度指示 (与专辑封面主题色调同步)
     float progress = constrain((float)curSec / (float)musicDuration, 0.0f, 1.0f);
     int fillW = max(6, (int)(barW * progress));
-    gfx->fillRoundRect(barX, barY, fillW, barH, 4, 0x07FF); // C_CYAN
+    uint16_t barCol = coverValid ? coverAccentColor : 0x07FF;
+    gfx->fillRoundRect(barX, barY, fillW, barH, 4, barCol);
     gfx->fillCircle(barX + fillW, barY + barH / 2, 6, C_WHITE);
 
     // 大号时间文字 (当前时间 / 总时长，极简扁平抗锯齿字体)
