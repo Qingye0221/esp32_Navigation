@@ -155,7 +155,7 @@ import androidx.core.view.WindowInsetsCompat
  *         右=常用目的地/最近去过/出发前准备/骑行轨迹），折叠展开自动重排；连上圆屏自动对时（#TIME，
  *         配合固件 v7.12.9-ui，与 iOS 0.15.2 相同协议）
  */
-const val APP_VERSION = "v8.3.26-ui.9"
+const val APP_VERSION = "v8.3.26-ui.11"
 
 class MainActivity : AppCompatActivity() {
     // ---------------- 配色（v8.3.24-ui.1 白夜模式：跟随系统深浅色，取值统一走 NavStyle） ----------------
@@ -946,13 +946,13 @@ class MainActivity : AppCompatActivity() {
         card.addView(note("白天 / 晚上两套配色；「跟随系统」随手机系统深色模式自动切换"))
     }
 
-    /** 应用外观设置：刷新 NavStyle 白夜状态；需要时重建界面 */
+    /** 应用外观设置：同步系统栏/对话框夜间模式，刷新 NavStyle 白夜状态；需要时重建界面 */
     private fun applyAppearance(recreate: Boolean) {
-        val before = NavStyle.night
+        applyAppearanceMode(this)
         NavStyle.updateNight(this)
         window.statusBarColor = BG
         window.navigationBarColor = BG
-        if (recreate && NavStyle.night != before) recreate()
+        if (recreate) recreate()
     }
 
     /** 圆屏显示：小地图开关、风格、夜间配色、清爽模式、行程环、弯道上色、走过的路线、预判 */
@@ -1371,7 +1371,11 @@ class MainActivity : AppCompatActivity() {
         }
         card.addView(dial, lpMatch(bottom = 12))
         val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-        fun stepBtn(t: String, act: () -> Unit) = pillButton(t, BG, act).apply { textSize = 17f }
+        // 深蓝实底 + 白字 + 亮色描边，深浅色下都与卡片背景明显区分
+        fun stepBtn(t: String, act: () -> Unit) = pillButton(t, if (NavStyle.night) 0xFF0066EE.toInt() else 0xFF0052CC.toInt(), act).apply {
+            textSize = 17f
+            (background as? GradientDrawable)?.setStroke(dp(1), if (NavStyle.night) 0xFF6AB6FF.toInt() else 0xFF003FA3.toInt())
+        }
         val nudge = { delta: Int ->
             val d = ((dial.angle + delta) % 360 + 360) % 360
             dial.setAngle(d); MapFeeder.setScreenDeg(d, save = true)

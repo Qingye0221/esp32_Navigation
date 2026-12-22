@@ -30,10 +30,18 @@ object NavStyle {
     // 所有颜色通过 get() 动态取值。
     var night = true
 
-    /** 从系统配置读当前是否深色模式（每个 Activity onCreate 时调一次） */
+    /** 读外观偏好（0 跟随系统 / 1 白天 / 2 晚上）并刷新白夜状态（每个 Activity onCreate 时调一次） */
     fun updateNight(ctx: Context) {
-        night = (ctx.resources.configuration.uiMode and
+        val sysNight = (ctx.resources.configuration.uiMode and
                  android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val appearance = try {
+            ctx.getSharedPreferences("ui", Context.MODE_PRIVATE).getInt("appearance", 0)
+        } catch (_: Exception) { 0 }
+        night = when (appearance) {
+            1 -> false      // 固定白天
+            2 -> true       // 固定晚上
+            else -> sysNight // 跟随系统
+        }
     }
 
     // 现代深空曜石黑 / 现代高级皓白冷灰
