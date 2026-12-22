@@ -358,7 +358,8 @@ public:
 
     // 3. 真实车辆动态运动 G 值 (根据安装角度正交解耦，重力 1G 支持力完全由 aUp 吸收，不污染运动加速度)
     // 纵向运动推力：加速时向前推(惯性比力 aFwd<0 -> rawLong>0)，刹车减速冲向前(aFwd>0 -> rawLong<0)
-    float rawLong = -aFwd;
+    // 175C 实测：纵向轴方向与 stopwatch 相反，取反修正（G 值球上下方向）
+    float rawLong = aFwd;
 
     // 横向运动推力：消除静态重力倾角伪加速度，还原真实过弯向心力
     float rollRad = leanAngle * (float)M_PI / 180.0f;
