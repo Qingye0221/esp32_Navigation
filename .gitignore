@@ -1,0 +1,66 @@
+# ================= Local tools, generated identities and output =================
+.tools/
+output/
+**/.gradle/
+**/.kotlin/
+**/.local/
+**/.build/
+**/build/
+**/dist/
+**/local.properties
+**/personal.properties
+**/keystore/
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+*.apk
+*.aab
+*.log
+.env
+.env.*
+private*
+导航性能优化总结-给作者.md
+
+# ================= iOS generated dependencies and local signing =================
+**/Pods/
+**/DerivedData/
+**/xcuserdata/
+*.xcuserstate
+.DS_Store
+
+# ================= Public release outputs and signing profiles =================
+*.ipa
+*.xcarchive/
+*.mobileprovision
+*.dSYM/
+
+__pycache__/
+*.pyc
+
+# ================= PlatformIO & IDE =================
+.pio/
+.vscode/
+compile_commands.json
+.idea/
+
+# ================= Release outputs =================
+release/
+
+*.pk8
+*.x509.pem
+*.idsig
+*.class
+*.ino.cpp
+
+firmware/releases/
+高德Key申请信息.txt
+
+# ================= Private Todos & Notes =================
+TODOLIST.md
+todo.md
+todo/
+Build-Countdown.ps1
+一键打包-融合版.bat
