@@ -7,6 +7,55 @@
 #include "AzureSettingsBg.h"
 
 // 蔚蓝都市专属：设置页底图（App 预览图 theme_5 素材，zlib 压缩，解压一次常驻 PSRAM）
+// 毛玻璃磨砂层：底图是浅蓝地图，直接叠黑会透出大块蓝色；这里把底图盒模糊+转中性灰，
+// 卡片从磨砂层取样再叠黑 → 中性通透的磨砂玻璃（无蓝色残留）
+static uint16_t *g_azureFrosted = nullptr;
+
+static void buildAzureFrosted(const uint16_t *bg) {
+  const int W = AZURE_BG_W, H = AZURE_BG_H, N = W * H;
+  const int R = 12;                          // 模糊半径
+  uint8_t *gray = (uint8_t *)heap_caps_malloc(N, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  uint8_t *tmp  = (uint8_t *)heap_caps_malloc(N, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  g_azureFrosted = (uint16_t *)heap_caps_malloc(AZURE_BG_RAW_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!gray || !tmp || !g_azureFrosted) {
+    if (gray) heap_caps_free(gray);
+    if (tmp) heap_caps_free(tmp);
+    if (g_azureFrosted) { heap_caps_free(g_azureFrosted); g_azureFrosted = nullptr; }
+    return;
+  }
+  for (int i = 0; i < N; i++) {
+    uint16_t c = bg[i];
+    int r = ((c >> 11) & 31) * 255 / 31;
+    int g = ((c >> 5) & 63) * 255 / 63;
+    int b = (c & 31) * 255 / 31;
+    gray[i] = (uint8_t)((r * 77 + g * 150 + b * 29) >> 8);
+  }
+  const int win = 2 * R + 1;
+  // 横向盒模糊（滑动窗口）
+  for (int y = 0; y < H; y++) {
+    const uint8_t *row = gray + y * W;
+    uint8_t *out = tmp + y * W;
+    int sum = 0;
+    for (int k = -R; k <= R; k++) sum += row[constrain(k, 0, W - 1)];
+    for (int x = 0; x < W; x++) {
+      out[x] = (uint8_t)(sum / win);
+      sum += row[constrain(x + R + 1, 0, W - 1)] - row[constrain(x - R, 0, W - 1)];
+    }
+  }
+  // 纵向盒模糊并写回 RGB565 中性灰
+  for (int x = 0; x < W; x++) {
+    int sum = 0;
+    for (int k = -R; k <= R; k++) sum += tmp[constrain(k, 0, H - 1) * W + x];
+    for (int y = 0; y < H; y++) {
+      int v = sum / win;
+      g_azureFrosted[y * W + x] = (uint16_t)(((v >> 3) << 11) | ((v >> 2) << 5) | (v >> 3));
+      sum += tmp[constrain(y + R + 1, 0, H - 1) * W + x] - tmp[constrain(y - R, 0, H - 1) * W + x];
+    }
+  }
+  heap_caps_free(gray);
+  heap_caps_free(tmp);
+}
+
 static void drawAzureSettingsBg() {
   static uint16_t *bg = nullptr;
   static bool tried = false;
@@ -26,6 +75,7 @@ static void drawAzureSettingsBg() {
         ok = (res == TINFL_STATUS_DONE && outB == AZURE_BG_RAW_BYTES);
       }
       if (!ok) { heap_caps_free(bg); bg = nullptr; }
+      else buildAzureFrosted(bg);
     }
   }
   uint16_t *fb = gfx->getFramebuffer();
@@ -35,6 +85,39 @@ static void drawAzureSettingsBg() {
   } else {
     gfx->fillScreen(C_BLACK);
     drawThemedMapBackground();
+  }
+}
+
+// 蔚蓝都市毛玻璃圆角矩形：从磨砂层取样再叠黑，几何/透明度与 drawTranslucentRoundRect 完全一致
+static inline void drawFrostedRoundRect(int rx, int ry, int rw, int rh, int radius, uint8_t alpha = 190) {
+  if (!g_azureFrosted) { drawTranslucentRoundRect(rx, ry, rw, rh, radius, 0x0000, alpha); return; }
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb) return;
+  const int W = LCD_WIDTH, H = LCD_HEIGHT;
+  const uint16_t *src = g_azureFrosted;
+  int invA = 256 - alpha;
+  int y0 = max(0, ry), y1 = min(H - 1, ry + rh - 1);
+  int r2 = radius * radius;
+  for (int y = y0; y <= y1; y++) {
+    int dy = 0;
+    if (y < ry + radius) dy = (ry + radius) - y;
+    else if (y > ry + rh - 1 - radius) dy = y - (ry + rh - 1 - radius);
+    int cornerInset = 0;
+    if (dy > 0 && radius > 0) {
+      int span = (int)sqrtf((float)max(0, r2 - dy * dy));
+      cornerInset = radius - span;
+    }
+    int x0 = max(0, rx + cornerInset);
+    int x1 = min(W - 1, rx + rw - 1 - cornerInset);
+    if (x0 > x1) continue;
+    uint16_t *row = &fb[y * W];
+    const uint16_t *srow = &src[y * W];
+    for (int x = x0; x <= x1; x++) {
+      uint16_t c = srow[x];
+      uint32_t rb = (c & 0xF81F) * invA;
+      uint32_t g  = (c & 0x07E0) * invA;
+      row[x] = (uint16_t)(((rb >> 8) & 0xF81F) | ((g >> 8) & 0x07E0));
+    }
   }
 }
 
@@ -463,7 +546,8 @@ void drawSettingsPage() {
   const int titleH = 32;
   const int titleX = CX - titleW / 2;
   const int titleY = 36;
-  drawTranslucentRoundRect(titleX, titleY, titleW, titleH, 16, 0x0000, 205);
+  if (themeIdx == ST_MINIMAL) drawFrostedRoundRect(titleX, titleY, titleW, titleH, 16, 205);
+  else drawTranslucentRoundRect(titleX, titleY, titleW, titleH, 16, 0x0000, 205);
   gfx->drawRoundRect(titleX, titleY, titleW, titleH, 16, 0x2965);
   if (isChineseLang) {
     drawTextUTF8Center(CX, titleY + 22, "设置", C_WHITE);
@@ -504,7 +588,8 @@ void drawSettingsPage() {
     int cy = cards[i].y;
 
     // 极简深黑毛玻璃底座
-    drawTranslucentRoundRect(cx, cy, cardW, cardH, 16, 0x0000, 190);
+    if (themeIdx == ST_MINIMAL) drawFrostedRoundRect(cx, cy, cardW, cardH, 16, 190);
+    else drawTranslucentRoundRect(cx, cy, cardW, cardH, 16, 0x0000, 190);
     gfx->drawRoundRect(cx, cy, cardW, cardH, 16, 0x2965);
 
     // 图标 (居中偏上，冷银白)

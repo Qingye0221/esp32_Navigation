@@ -62,22 +62,45 @@ static inline uint16_t kingTickColor(int v, bool major) {
   return KING_RED;
 }
 
-// 径向粗线（圆头）：刻度 / 指针共用
+// RGB565 定点混合：t=0..256
+static inline uint16_t kingMix(uint16_t bg, uint16_t fg, uint32_t t) {
+  uint32_t inv = 256u - t;
+  uint32_t r = (((bg >> 11) & 31u) * inv + ((fg >> 11) & 31u) * t) >> 8;
+  uint32_t g = (((bg >> 5) & 63u) * inv + ((fg >> 5) & 63u) * t) >> 8;
+  uint32_t b = ((bg & 31u) * inv + ((fg & 31u) * t)) >> 8;
+  return (uint16_t)((r << 11) | (g << 5) | b);
+}
+
+// 径向圆头粗线（刻度 / 指针共用）：SDF 距离场亚像素覆盖率抗锯齿，替代原先 fillTriangle 拼线（手绘锯齿感）
 static void kingRadial(float angDeg, float r1, float r2, float w, uint16_t c) {
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb) return;
   float a = angDeg * PI / 180.0f;
   float ca = cosf(a), sa = sinf(a);
   float x1 = CX + ca * r1, y1 = CX + sa * r1;
   float x2 = CX + ca * r2, y2 = CX + sa * r2;
   float dx = x2 - x1, dy = y2 - y1;
-  float len = sqrtf(dx * dx + dy * dy);
-  if (len < 1) return;
-  float px = -dy / len * w * 0.5f, py = dx / len * w * 0.5f;
-  gfx->fillTriangle((int)(x1 + px), (int)(y1 + py), (int)(x1 - px), (int)(y1 - py),
-                    (int)(x2 + px), (int)(y2 + py), c);
-  gfx->fillTriangle((int)(x1 - px), (int)(y1 - py), (int)(x2 + px), (int)(y2 + py),
-                    (int)(x2 - px), (int)(y2 - py), c);
-  gfx->fillCircle((int)(x1 + 0.5f), (int)(y1 + 0.5f), (int)(w * 0.5f), c);
-  gfx->fillCircle((int)(x2 + 0.5f), (int)(y2 + 0.5f), (int)(w * 0.5f), c);
+  float len2 = dx * dx + dy * dy;
+  if (len2 < 1e-4f) return;
+  float half = w * 0.5f;
+  int bx0 = max(0, (int)floorf(fminf(x1, x2) - half - 1.0f));
+  int bx1 = min(LCD_WIDTH - 1, (int)ceilf(fmaxf(x1, x2) + half + 1.0f));
+  int by0 = max(0, (int)floorf(fminf(y1, y2) - half - 1.0f));
+  int by1 = min(LCD_HEIGHT - 1, (int)ceilf(fmaxf(y1, y2) + half + 1.0f));
+  for (int y = by0; y <= by1; y++) {
+    float py = y + 0.5f;
+    for (int x = bx0; x <= bx1; x++) {
+      float px = x + 0.5f;
+      float t = ((px - x1) * dx + (py - y1) * dy) / len2;
+      t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+      float ex = px - (x1 + dx * t), ey = py - (y1 + dy * t);
+      float cov = half - sqrtf(ex * ex + ey * ey) + 0.5f;   // 覆盖率（圆头端盖由端点到像素距离自然给出）
+      if (cov <= 0.0f) continue;
+      uint32_t tt = cov >= 1.0f ? 256u : (uint32_t)(cov * 256.0f);
+      uint16_t &p = fb[y * LCD_WIDTH + x];
+      p = (tt >= 256u) ? c : kingMix(p, c, tt);
+    }
+  }
 }
 
 static inline float kingAngle(int sp) {
