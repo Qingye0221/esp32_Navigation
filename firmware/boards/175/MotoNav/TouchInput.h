@@ -295,7 +295,8 @@ void touchPoll() {
       int cx0 = (int)lroundf(CX + tdx0);
       int cy0 = (int)lroundf(CX + tdy0);
       // 导航地图页面：右侧边缘滑动缩放检测 (对标音乐页面的左侧音量轨操作)
-      if (page == 0 && (inNav || cruiseOn || mapModeActive()) && !callOn && !pairOn && !fxOn) {
+      if (page == 0 && (inNav || cruiseOn || mapModeActive()) && !callOn && !pairOn && !fxOn &&
+          !destSheetOpen && !routePickerOpen) {
         float distSq = (float)(cx0 - CX) * (cx0 - CX) + (float)(cy0 - CX) * (cy0 - CX);
         // 右侧边缘扇区：X 贴近右侧 (cx0 >= CX + 85)，Y 在上下 120 像素以内，半径在弧边带 (140~245)
         if (cx0 >= (CX + 85) && abs(cy0 - CX) <= 120 && distSq >= 140.0f * 140.0f && distSq <= 245.0f * 245.0f) {
@@ -649,15 +650,16 @@ void touchPoll() {
       if (destSheetOpen && destSheetTap(canvasX, canvasY)) { dragAbort(); touchEat = false; return; }
       if (alongPoiTap(canvasX, canvasY)) { dragAbort(); touchEat = false; return; }
 
-      // 2. 导航中或巡航模式轻触空白处：9点方向浮现主题收藏按钮；点击展开收藏与沿途查找抽屉
+      // 2. 导航中或巡航模式轻触空白处：底部（与待机界面同位置）浮现主题收藏按钮；点击展开收藏与沿途查找抽屉
       if (page == 0 && inNav && abs(touchX1 - touchX0) < 36 && abs(touchY1 - touchY0) < 36) {
         if (now < navStarUntil) {
-          int sdx = canvasX - 52;
-          int sdy = canvasY - CX;
+          int sdx = canvasX - CX;
+          int sdy = canvasY - 322;
           if (sdx * sdx + sdy * sdy <= 44 * 44) {
             CompanionMode::startVibration(55, 22);
             destScrollOffset = 0;
             destSheetOpen = true;
+            destBgSynced = false;
             navStarUntil = 0;
             if (bleConnected) pendingEvt = "T,DEST_Q";
             navDirty = true;

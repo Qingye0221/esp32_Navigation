@@ -251,6 +251,7 @@ void handleText(const String &m) {
       rpMode = mode;
       rpOptCount = 0;
       rpSelected = 0;
+      for (int i = 0; i < MAX_ROUTE_PLAN_OPTS; i++) rpOpts[i].ptCount = 0;
       rpErrMsg[0] = 0;
       routePickerErrUntil = 0;
       routePickerOpen = true;
@@ -283,6 +284,33 @@ void handleText(const String &m) {
           rpOpts[idx].lights = lights;
           rpOpts[idx].trafficStatus = traf;
           if (idx + 1 > rpOptCount) rpOptCount = idx + 1;
+        }
+      }
+    } else if (sub.startsWith("GEO,")) {
+      // #RP,GEO,idx,xxyy... (2位十六进制归一化坐标对，最多 MAX_RP_PTS 点)
+      String rest = sub.substring(4);
+      int p1 = rest.indexOf(',');
+      if (p1 > 0) {
+        int idx = rest.substring(0, p1).toInt();
+        if (idx >= 0 && idx < MAX_ROUTE_PLAN_OPTS) {
+          const char *hex = rest.c_str() + p1 + 1;
+          int hlen = strlen(hex);
+          auto hv = [](char c) -> int {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+            return -1;
+          };
+          int cnt = 0;
+          for (int i = 0; i + 3 < hlen && cnt < MAX_RP_PTS; i += 4) {
+            int xh = hv(hex[i]), xl = hv(hex[i + 1]);
+            int yh = hv(hex[i + 2]), yl = hv(hex[i + 3]);
+            if (xh < 0 || xl < 0 || yh < 0 || yl < 0) break;
+            rpOpts[idx].pts[cnt][0] = (uint8_t)((xh << 4) | xl);
+            rpOpts[idx].pts[cnt][1] = (uint8_t)((yh << 4) | yl);
+            cnt++;
+          }
+          rpOpts[idx].ptCount = (uint8_t)cnt;
         }
       }
     } else if (sub.startsWith("SHOW")) {

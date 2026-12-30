@@ -142,6 +142,10 @@ object CallWatcher {
                 val idx = p.getOrNull(2)?.toIntOrNull() ?: 0
                 main.post { ctx?.let { ScreenRoutePlanner.startSelectedRoute(it, idx) } }
             }
+            "RP_MODE" -> {
+                val mode = p.getOrNull(2)?.toIntOrNull() ?: 0
+                main.post { ctx?.let { ScreenRoutePlanner.replanWithMode(it, mode) } }
+            }
             "RP_CANCEL" -> main.post { ScreenRoutePlanner.cancel() }
             "SET_THEME" -> {
                 val t = p.getOrNull(2)?.toIntOrNull() ?: 0

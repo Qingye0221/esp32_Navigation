@@ -155,7 +155,7 @@ import androidx.core.view.WindowInsetsCompat
  *         右=常用目的地/最近去过/出发前准备/骑行轨迹），折叠展开自动重排；连上圆屏自动对时（#TIME，
  *         配合固件 v7.12.9-ui，与 iOS 0.15.2 相同协议）
  */
-const val APP_VERSION = "v8.3.26-ui.11"
+const val APP_VERSION = "v8.3.26-ui.12"
 
 class MainActivity : AppCompatActivity() {
     // ---------------- 配色（v8.3.24-ui.1 白夜模式：跟随系统深浅色，取值统一走 NavStyle） ----------------
@@ -413,9 +413,13 @@ class MainActivity : AppCompatActivity() {
         card.addView(planRow, lpMatch(bottom = 10))
 
         directRouteMode = LocalRouting.normalize(getSharedPreferences("motonav", MODE_PRIVATE).getInt("direct_route_mode", LocalRouting.DRIVE))
+        NaviBridge.directRouteMode = directRouteMode
+        NaviBridge.syncVehicleMode()
         card.addView(segmented(listOf(LocalRouting.DRIVE to "驾车", LocalRouting.BICYCLE to "骑行", LocalRouting.WALK to "步行"), { directRouteMode }) {
             directRouteMode = it
             getSharedPreferences("motonav", MODE_PRIVATE).edit().putInt("direct_route_mode", it).apply()
+            NaviBridge.directRouteMode = it
+            NaviBridge.syncVehicleMode()
         }, lpMatch(top = 4))
         card.addView(label("选择出行模式并输入目的地，立即规划路线", 12f, SUB).apply { setPadding(0, dp(6), 0, dp(10)) })
         card.addView(label("去哪儿", 17f, TEXT, bold = true).apply { setPadding(0, 0, 0, dp(12)) })
@@ -668,7 +672,7 @@ class MainActivity : AppCompatActivity() {
             if (NaviBridge.cruising) {
                 NaviBridge.stopCruise()
             } else {
-                if (!Keys.hasAmap(this@MainActivity)) { showKeyDialog(first = true); return@pillButton }
+                if (MapFeeder.source == MapFeeder.SRC_AMAP && !Keys.hasAmap(this@MainActivity)) { showKeyDialog(first = true); return@pillButton }
                 if (!hasPermissions()) { requestAllPermissions(); return@pillButton }
                 if (!NavService.running) NavService.start(this@MainActivity)
                 val err = NaviBridge.startCruise(this@MainActivity)
@@ -677,10 +681,25 @@ class MainActivity : AppCompatActivity() {
         }
         row.addView(cruise, LinearLayout.LayoutParams(dp(88), dp(44)))
         card.addView(row)
+        val statsBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = GradientDrawable().apply { setColor(BG); cornerRadius = dpf(10f) }
+        }
+        val statsLoc = label("", 11.5f, CYAN).apply { setLineSpacing(0f, 1.15f) }
+        val statsMap = label("", 11.5f, SUB).apply { setLineSpacing(0f, 1.15f); setPadding(0, dp(3), 0, 0) }
+        statsBox.addView(statsLoc)
+        statsBox.addView(statsMap)
+        card.addView(statsBox, lpMatch(top = 8))
         refreshers += {
             val on = NaviBridge.cruising
             cruise.text = if (on) "结束" else "开始"
             (cruise.background as? GradientDrawable)?.setColor(if (on) NavStyle.CYAN_BTN_OFF else NavStyle.CYAN_BTN)
+            statsBox.visibility = if (on) View.VISIBLE else View.GONE
+            if (on) {
+                statsLoc.text = NaviBridge.cruiseStatsText()
+                statsMap.text = MapFeeder.cruiseMapStatsText()
+            }
         }
         return wrapMargin(card)
     }

@@ -8,9 +8,10 @@ import java.util.List;
 
 /** 从高德建筑差分图或离线楼块底图包提取路线两侧规整 OBB 3D 楼块（供固件 3D 视角实时渲染）。 */
 public final class Building3DExtractor {
-    private static final int MAX_BUILDINGS = 240;
-    private static final double CORRIDOR_M = 180.0;
-    private static final double FALLBACK_RADIUS_M = 480.0;
+    private static final int MAX_BUILDINGS = 600;
+    private static final int MAX_BLD_BYTES = 64 * 1024;
+    private static final double CORRIDOR_M = 850.0;
+    private static final double FALLBACK_RADIUS_M = 950.0;
 
     private Building3DExtractor() {}
 
@@ -161,13 +162,18 @@ public final class Building3DExtractor {
             List<Pt> hull = convexHullCCW(pts);
             if (hull.size() < 3) continue;
 
-            // 拟合最小面积旋转矩形 (OBB)，并外扩 mpp*0.6 补偿 1px 腐蚀缩边
-            Pt[] obb = minAreaOBB(hull, mpp * 0.6);
-            if (obb == null) continue;
+            // 大型/异形建筑（如椭圆体育场、弧形场馆）保留真实多边形轮廓（最多16顶点）；小楼保持规整矩形
+            Pt[] poly;
+            if (tail >= 36 && hull.size() >= 5) {
+                poly = simplifyHull(hull, 16, Math.max(1.5, mpp * 0.9));
+            } else {
+                poly = minAreaOBB(hull, mpp * 0.6);
+            }
+            if (poly == null || poly.length < 3) continue;
 
             int minx = Integer.MAX_VALUE, miny = Integer.MAX_VALUE;
             int maxx = Integer.MIN_VALUE, maxy = Integer.MIN_VALUE;
-            for (Pt pt : obb) {
+            for (Pt pt : poly) {
                 int rx = (int) Math.round(pt.x), ry = (int) Math.round(pt.y);
                 if (rx < minx) minx = rx;
                 if (rx > maxx) maxx = rx;
@@ -178,7 +184,7 @@ public final class Building3DExtractor {
 
             Bldg b = new Bldg();
             b.minx = minx; b.miny = miny; b.maxx = maxx; b.maxy = maxy;
-            b.verts = obb;
+            b.verts = poly;
             // 优先保留靠近当前车位且贴近路线的楼群（避免 1.5km 外的小平房挤占车头名额）
             b.sortKey = Math.sqrt(dCar2) * 0.55 + Math.sqrt(dRoute2) * 1.1;
             b.heightM = pickHeight(tail, wxCenter, wyCenter);
@@ -192,7 +198,7 @@ public final class Building3DExtractor {
         });
         int count = Math.min(list.size(), MAX_BUILDINGS);
 
-        ByteArrayOutputStream out = new ByteArrayOutputStream(12 + count * 26);
+        ByteArrayOutputStream out = new ByteArrayOutputStream(12 + count * 30);
         writeU16(out, frameId);
         writeI32(out, x0);
         writeI32(out, y0);
@@ -204,13 +210,60 @@ public final class Building3DExtractor {
             writeI16(out, b.maxx);
             writeI16(out, b.maxy);
             out.write(b.heightM & 0xFF);
-            out.write(4);
-            for (int v = 0; v < 4; v++) {
+            out.write(b.verts.length & 0xFF);
+            for (int v = 0; v < b.verts.length; v++) {
                 writeI16(out, (int) Math.round(b.verts[v].x));
                 writeI16(out, (int) Math.round(b.verts[v].y));
             }
         }
-        return out.toByteArray();
+        byte[] packed = compressZbld(out.toByteArray());
+        return packed.length <= MAX_BLD_BYTES ? packed : null;
+    }
+
+    /** 将 TYPE_BLD3D 数据压缩为 ZBLD（'Z','B','L','D' + u32 rawLen + zlib），仅当压缩后更小时启用 */
+    public static byte[] compressZbld(byte[] raw) {
+        if (raw == null || raw.length < 16) return raw;
+        java.util.zip.Deflater deflater = new java.util.zip.Deflater(java.util.zip.Deflater.DEFAULT_COMPRESSION);
+        ByteArrayOutputStream out = new ByteArrayOutputStream(raw.length);
+        out.write('Z'); out.write('B'); out.write('L'); out.write('D');
+        writeI32(out, raw.length);
+        deflater.setInput(raw);
+        deflater.finish();
+        byte[] buf = new byte[2048];
+        while (!deflater.finished()) {
+            int n = deflater.deflate(buf);
+            if (n > 0) out.write(buf, 0, n);
+        }
+        deflater.end();
+        byte[] compressed = out.toByteArray();
+        return compressed.length < raw.length ? compressed : raw;
+    }
+
+    /** 对凸包做角度/距离抽稀，保留真实轮廓并限制最大顶点数 */
+    private static Pt[] simplifyHull(List<Pt> hull, int maxVerts, double minDist) {
+        if (hull.size() <= maxVerts) return hull.toArray(new Pt[0]);
+        List<Pt> cur = new ArrayList<>(hull);
+        double tol = minDist;
+        while (cur.size() > maxVerts && tol < 40.0) {
+            List<Pt> next = new ArrayList<>(cur.size());
+            int n = cur.size();
+            for (int i = 0; i < n; i++) {
+                Pt p = cur.get(i);
+                if (next.isEmpty()) { next.add(p); continue; }
+                Pt prev = next.get(next.size() - 1);
+                if (Math.hypot(p.x - prev.x, p.y - prev.y) >= tol) next.add(p);
+            }
+            if (next.size() >= 3) cur = next;
+            tol *= 1.35;
+        }
+        if (cur.size() > maxVerts) {
+            Pt[] sampled = new Pt[maxVerts];
+            for (int i = 0; i < maxVerts; i++) {
+                sampled[i] = cur.get((i * cur.size()) / maxVerts);
+            }
+            return sampled;
+        }
+        return cur.toArray(new Pt[0]);
     }
 
     /** 修正后的城市楼高分布：紧凑塔楼偏高，超大扁平商场/厂房给中低高度 */

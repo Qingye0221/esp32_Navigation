@@ -141,8 +141,17 @@ public final class VectorPipelineTest {
         MvtDecoder.OsmBuilding b = res.getBuildings().get(0);
         double cx = 0.5 * (b.getMinx() + b.getMaxx());
         double cy = 0.5 * (b.getMiny() + b.getMaxy());
-        byte[] bld3d = MvtDecoder.INSTANCE.encodeBld3D(res.getBuildings(), 12, null, cx, cy);
-        check(bld3d != null && bld3d.length >= 22, "BLD3D packet encoded");
+        byte[] bld3dRaw = MvtDecoder.INSTANCE.encodeBld3D(res.getBuildings(), 12, null, cx, cy);
+        check(bld3dRaw != null && bld3dRaw.length >= 22, "BLD3D packet encoded");
+        byte[] bld3d = bld3dRaw;
+        if (bld3dRaw.length >= 8 && bld3dRaw[0] == 'Z' && bld3dRaw[1] == 'B' && bld3dRaw[2] == 'L' && bld3dRaw[3] == 'D') {
+            int rawLen = i32(bld3dRaw, 4);
+            Inflater inf = new Inflater();
+            inf.setInput(bld3dRaw, 8, bld3dRaw.length - 8);
+            bld3d = new byte[rawLen];
+            check(inf.inflate(bld3d) == rawLen, "ZBLD inflate length match");
+            inf.end();
+        }
         check(u16(bld3d, 0) == 12 && u16(bld3d, 10) == 1, "BLD3D header frame & count");
         check((bld3d[20] & 0xFF) == 48, "BLD3D wire height == 48m");
 

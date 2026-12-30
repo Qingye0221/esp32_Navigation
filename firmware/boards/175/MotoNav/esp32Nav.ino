@@ -667,7 +667,7 @@ void loop() {
   static bool wasMap = false;
   bool mapNow = inNav && mapModeActive();
   if (mapNow != wasMap) { wasMap = mapNow; navDirty = true; }   // 进出地图模式时整帧重画
-  if (mapNow) navDirty = true;
+  if (mapNow && !destSheetOpen && !routePickerOpen) navDirty = true;
 
   touchPoll();                                         // v5.2 按住接听 / v5.3 滑动换页
   buttonTick();                                        // StopWatch：用户按键换页
@@ -808,7 +808,7 @@ void loop() {
   if (!conn || !trafficLightLab.valid(lightNow)) trafficLightLab.clear();
   const bool lightPreview = trafficLightPreviewUntil && (int32_t)(trafficLightPreviewUntil - lightNow) > 0;
   if (!lightPreview) trafficLightPreviewUntil = 0;
-  const bool showLight = (trafficLightLab.valid(lightNow) || trafficLightFrame.valid(lightNow) || lightPreview) && conn && page == 0 && !sliding && !pairOn && !callOn && !fxOn && !staleShown;
+  const bool showLight = (trafficLightLab.valid(lightNow) || trafficLightFrame.valid(lightNow) || lightPreview) && conn && page == 0 && !sliding && !pairOn && !callOn && !fxOn && !staleShown && !destSheetOpen && !routePickerOpen;
   static bool lightShown = false;
   static uint32_t lightDrawAt = 0;
 

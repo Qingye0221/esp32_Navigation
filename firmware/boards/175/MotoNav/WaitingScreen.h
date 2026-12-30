@@ -182,12 +182,12 @@ static void drawQuickPoiIcon(int cx, int cy, int kind, uint16_t col) {
   }
 }
 
-// 导航/巡航态轻触屏幕空白处浮现的 9 点方向主题收藏按钮
+// 导航/巡航态轻触屏幕空白处浮现的底部主题收藏按钮（与待机界面同位置）
 void drawNavStarButton(unsigned long now) {
   if (!inNav || destSheetOpen || routePickerOpen || callOn || pairOn || arrivedBannerOn) return;
   if (now >= navStarUntil) return;
-  const int btnCX = 52, btnCY = CX;
-  drawThemedFavIcon(btnCX, btnCY, 30, false);
+  const int btnCX = CX, btnCY = 322;
+  drawThemedFavIcon(btnCX, btnCY, 34, false);
 }
 
 static inline int destMaxScrollPx() {
@@ -265,7 +265,7 @@ void drawDestinationsSheet() {
 
     // 标题与地址文字（按行边界严格裁剪在 [listTop, listBot] 内）
     bool hasCommute = (destItems[i].commuteMin > 0);
-    int textMaxW = hasCommute ? (itemW - 56 - 76) : (itemW - 56 - 28);
+    int textMaxW = hasCommute ? (itemW - 56 - 90) : (itemW - 56 - 28);
 
     const char *name = destItems[i].name[0] ? destItems[i].name : (isChineseLang ? "未知地点" : "Unknown Location");
     const char *addr = destItems[i].addr[0] ? destItems[i].addr : (isChineseLang ? "轻触规划路线" : "Tap to route");
@@ -281,12 +281,12 @@ void drawDestinationsSheet() {
     if (badgeY >= listTop && badgeY + 32 <= listBot) {
       if (hasCommute) {
         char tcBuf[16];
-        snprintf(tcBuf, sizeof(tcBuf), "%dm", destItems[i].commuteMin);
+        snprintf(tcBuf, sizeof(tcBuf), "%dmin", destItems[i].commuteMin);
         uint16_t tcCol = (destItems[i].trafficStatus >= 2) ? 0xF9A4 : (destItems[i].trafficStatus == 1) ? 0xFDE0 : 0x05E0;
         uint16_t tcBg  = blend565(0x1082, tcCol, 150);
-        gfx->fillRoundRect(itemX + itemW - 70, badgeY, 60, 32, 10, tcBg);
-        gfx->drawRoundRect(itemX + itemW - 70, badgeY, 60, 32, 10, tcCol);
-        smoothDrawText(SF22, tcBuf, itemX + itemW - 40, iconCY, C_WHITE, 1, 1, false);
+        gfx->fillRoundRect(itemX + itemW - 84, badgeY, 74, 32, 10, tcBg);
+        gfx->drawRoundRect(itemX + itemW - 84, badgeY, 74, 32, 10, tcCol);
+        smoothDrawText(SF16, tcBuf, itemX + itemW - 47, iconCY, C_WHITE, 1, 1, false);
       } else {
         smoothDrawText(SF22, ">", itemX + itemW - 18, iconCY, 0x6B4D, 1, 1, false);
       }
@@ -361,7 +361,22 @@ void drawDestinationsSheet() {
   gfx->drawRoundRect(sheetX, sheetY, sheetW, sheetH, 22, 0x39E7);
 }
 
-// 绘制圆屏端路线选择浮层（选择候选路线并一键开始导航）
+// 绘制圆屏端路线选择浮层（支持交通工具切换、无底图路线形状预览对比、一键开始导航）
+static inline void drawThickLineRp(int x0, int y0, int x1, int y1, uint16_t col, int halfW) {
+  gfx->drawLine(x0, y0, x1, y1, col);
+  if (halfW <= 0) return;
+  bool steep = abs(y1 - y0) > abs(x1 - x0);
+  for (int d = 1; d <= halfW; d++) {
+    if (steep) {
+      gfx->drawLine(x0 - d, y0, x1 - d, y1, col);
+      gfx->drawLine(x0 + d, y0, x1 + d, y1, col);
+    } else {
+      gfx->drawLine(x0, y0 - d, x1, y1 - d, col);
+      gfx->drawLine(x0, y0 + d, x1, y1 + d, col);
+    }
+  }
+}
+
 void drawRoutePickerSheet() {
   if (!routePickerOpen) return;
   unsigned long now = millis();
@@ -373,106 +388,200 @@ void drawRoutePickerSheet() {
   }
 
   const int sheetW = 384;
-  const int sheetH = 356;
+  const int sheetH = 342;
   const int sheetX = CX - sheetW / 2;
-  const int sheetY = CX - sheetH / 2;
+  const int sheetY = 58;
 
-  drawTranslucentRoundRect(sheetX, sheetY, sheetW, sheetH, 22, 0x0000, 242);
+  // 0. 卡片外侧正上方居中关闭按钮（与收藏卡片一致，半径 20，避开圆屏边角）
+  const int closeX = CX;
+  const int closeY = 30;
+  gfx->fillCircle(closeX, closeY, 20, 0x2124);
+  gfx->drawCircle(closeX, closeY, 20, 0x8410);
+  for (int d = -1; d <= 1; d++) {
+    gfx->drawLine(closeX - 7 + d, closeY - 7, closeX + 7 + d, closeY + 7, C_WHITE);
+    gfx->drawLine(closeX + 7 + d, closeY - 7, closeX - 7 + d, closeY + 7, C_WHITE);
+  }
+
+  // 实心深色圆角底座（选路态切换快速清晰）
+  gfx->fillRoundRect(sheetX, sheetY, sheetW, sheetH, 22, 0x0841);
   gfx->drawRoundRect(sheetX, sheetY, sheetW, sheetH, 22, C_CYAN);
 
-  // 顶部交通工具胶囊 + 目的地名称
+  // 1. 目的地标题居中（避开圆屏左右弧边）
+  drawTextUTF8BoldCenter(CX, sheetY + 24, rpDestName[0] ? rpDestName : "目的地", C_WHITE);
+
+  // 2. 交通工具切换栏：驾车 / 骑行 / 步行（统一单色高亮表示选中，增大按钮尺寸便于点按）
+  const int modeW = 106, modeH = 34, modeGap = 8;
+  const int modeStartX = CX - (3 * modeW + 2 * modeGap) / 2;
+  const int modeY = sheetY + 34;
+  static const char *const mLabelsZh[3] = {"驾车", "骑行", "步行"};
+  static const char *const mLabelsEn[3] = {"DRIVE", "BIKE", "WALK"};
+  for (int m = 0; m < 3; m++) {
+    int bx = modeStartX + m * (modeW + modeGap);
+    bool active = (rpMode == m);
+    uint16_t bg = active ? 0x09CE : 0x10A2;
+    uint16_t bd = active ? C_CYAN : 0x39E7;
+    uint16_t fg = active ? C_WHITE : 0x9CF3;
+    gfx->fillRoundRect(bx, modeY, modeW, modeH, 10, bg);
+    gfx->drawRoundRect(bx, modeY, modeW, modeH, 10, bd);
+    if (isChineseLang) {
+      drawTextUTF8BoldCenter(bx + modeW / 2, modeY + 22, mLabelsZh[m], fg);
+    } else {
+      drawAaString(bx + modeW / 2, modeY + 17, mLabelsEn[m], 1.35f, 0.85f, 9.5f, fg, true);
+    }
+  }
+
   const char *modeStr = (rpMode == 1) ? (isChineseLang ? "骑行" : "BIKE")
                       : (rpMode == 2) ? (isChineseLang ? "步行" : "WALK")
                                       : (isChineseLang ? "驾车" : "DRIVE");
-  uint16_t modeCol = (rpMode == 1) ? 0x06BF : (rpMode == 2) ? 0xFDE0 : 0x3E7F;
-  drawTranslucentRoundRect(sheetX + 16, sheetY + 14, 52, 24, 8, modeCol, 150);
-  gfx->drawRoundRect(sheetX + 16, sheetY + 14, 52, 24, 8, modeCol);
-  if (isChineseLang) {
-    drawTextUTF8Center(sheetX + 42, sheetY + 31, modeStr, C_WHITE);
-  } else {
-    drawAaString(sheetX + 42, sheetY + 26, modeStr, 1.2f, 0.75f, 8.5f, C_WHITE, true);
-  }
-
-  drawTextUTF8(sheetX + 76, sheetY + 32, rpDestName[0] ? rpDestName : "目的地", C_WHITE);
-
-  // 关闭按钮
-  drawTranslucentCircle(sheetX + sheetW - 26, sheetY + 26, 14, 0x2124, 160);
-  gfx->drawCircle(sheetX + sheetW - 26, sheetY + 26, 14, 0x4A69);
-  gfx->drawLine(sheetX + sheetW - 30, sheetY + 22, sheetX + sheetW - 22, sheetY + 30, C_WHITE);
-  gfx->drawLine(sheetX + sheetW - 22, sheetY + 22, sheetX + sheetW - 30, sheetY + 30, C_WHITE);
-
-  gfx->drawLine(sheetX + 16, sheetY + 46, sheetX + sheetW - 16, sheetY + 46, 0x2945);
 
   if (routePickerLoading) {
     float pulse = 0.5f + 0.5f * sinf(now * 0.008f);
-    aaDisc(CX, sheetY + 150, 8.0f + 4.0f * pulse, C_CYAN);
+    aaDisc(CX, sheetY + 185, 8.0f + 4.0f * pulse, C_CYAN);
     char lbuf[64];
     snprintf(lbuf, sizeof(lbuf), "正在按%s模式规划路线...", modeStr);
-    drawTextUTF8Center(CX, sheetY + 195, lbuf, C_WHITE);
+    drawTextUTF8Center(CX, sheetY + 225, lbuf, C_WHITE);
     return;
   }
 
   if (rpErrMsg[0]) {
-    drawTextUTF8Center(CX, sheetY + 170, rpErrMsg, 0xF9A4);
+    drawTextUTF8Center(CX, sheetY + 190, rpErrMsg, 0xF9A4);
+    drawTextUTF8Center(CX, sheetY + 222, "可点击上方切换交通工具重试", 0x9CF3);
     return;
   }
 
-  // 渲染 1~3 条候选路线卡片
-  const int optW = sheetW - 28;
-  const int optH = 62;
-  const int optX = sheetX + 14;
-  int optStartY = sheetY + 58;
   int cnt = (rpOptCount < MAX_ROUTE_PLAN_OPTS) ? rpOptCount : MAX_ROUTE_PLAN_OPTS;
 
+  // 3. 无底图路线形状预览对比框（增高至 134px，纯矢量折线 + 起终点标记）
+  const int pvX = sheetX + 14;
+  const int pvY = sheetY + 78;
+  const int pvW = sheetW - 28; // 356
+  const int pvH = 134;
+  gfx->fillRoundRect(pvX, pvY, pvW, pvH, 12, 0x0041);
+  gfx->drawRoundRect(pvX, pvY, pvW, pvH, 12, 0x2945);
+  // 极淡参考十字线
+  gfx->drawFastHLine(pvX + 16, pvY + pvH / 2, pvW - 32, 0x10A2);
+  gfx->drawFastVLine(pvX + pvW / 2, pvY + 12, pvH - 24, 0x10A2);
+
+  // 计算所有候选路线几何点的联合包围盒，等比缩放铺满预览框
+  int minX = 255, maxX = 0, minY = 255, maxY = 0;
+  bool hasGeo = false;
   for (int i = 0; i < cnt; i++) {
-    int cy = optStartY + i * (optH + 8);
-    bool sel = (i == rpSelected);
-    uint16_t bgCol = sel ? 0x09CE : 0x10A2;
-    uint16_t bdCol = sel ? C_CYAN : 0x31A6;
-    drawTranslucentRoundRect(optX, cy, optW, optH, 12, bgCol, sel ? 210 : 160);
-    gfx->drawRoundRect(optX, cy, optW, optH, 12, bdCol);
-    if (sel) gfx->drawRoundRect(optX + 1, cy + 1, optW - 2, optH - 2, 11, bdCol);
-
-    // 左侧路况竖条 (绿/黄/红)
-    uint16_t tCol = (rpOpts[i].trafficStatus >= 2) ? 0xF9A4 : (rpOpts[i].trafficStatus == 1) ? 0xFDE0 : 0x05E0;
-    gfx->fillRoundRect(optX + 8, cy + 10, 5, optH - 20, 2, tCol);
-
-    // 耗时 + 标签
-    char minBuf[24];
-    snprintf(minBuf, sizeof(minBuf), "%d min", rpOpts[i].mins);
-    drawAaString(optX + 24, cy + 23, minBuf, 2.0f, 1.15f, 13.5f, C_WHITE, false);
-    if (rpOpts[i].tag[0]) {
-      drawTextUTF8(optX + 128, cy + 27, rpOpts[i].tag, sel ? C_CYAN : 0xAFBD);
-    }
-
-    // 里程 + 红绿灯
-    char subBuf[48];
-    if (rpOpts[i].lights > 0) {
-      snprintf(subBuf, sizeof(subBuf), "%s · %d个红绿灯", rpOpts[i].dist, rpOpts[i].lights);
-    } else {
-      snprintf(subBuf, sizeof(subBuf), "%s", rpOpts[i].dist);
-    }
-    drawTextUTF8(optX + 24, cy + 50, subBuf, 0x9CF3);
-
-    // 右侧选中标识圆点
-    if (sel) {
-      aaDisc(optX + optW - 22, cy + optH / 2, 7.0f, C_CYAN);
-      aaDisc(optX + optW - 22, cy + optH / 2, 3.0f, C_BLACK);
-    } else {
-      gfx->drawCircle(optX + optW - 22, cy + optH / 2, 7, 0x4A69);
+    if (rpOpts[i].ptCount >= 2) {
+      hasGeo = true;
+      for (int k = 0; k < rpOpts[i].ptCount; k++) {
+        int gx = rpOpts[i].pts[k][0], gy = rpOpts[i].pts[k][1];
+        if (gx < minX) minX = gx;
+        if (gx > maxX) maxX = gx;
+        if (gy < minY) minY = gy;
+        if (gy > maxY) maxY = gy;
+      }
     }
   }
 
-  // 底部“开始导航”按钮
-  const int goW = 220, goH = 44;
-  const int goX = CX - goW / 2;
-  const int goY = sheetY + sheetH - 58;
-  drawTranslucentRoundRect(goX, goY, goW, goH, 22, 0x05E0, 225);
-  gfx->drawRoundRect(goX, goY, goW, goH, 22, 0x7FE0);
-  if (isChineseLang) {
-    drawTextUTF8Center(CX, goY + 29, "开始导航", C_BLACK);
+  if (hasGeo) {
+    float spanX = max(1.0f, (float)(maxX - minX));
+    float spanY = max(1.0f, (float)(maxY - minY));
+    float innerW = (float)(pvW - 36);
+    float innerH = (float)(pvH - 24);
+    float sc = min(innerW / spanX, innerH / spanY);
+    float drawW = spanX * sc;
+    float drawH = spanY * sc;
+    float ox = pvX + (pvW - drawW) * 0.5f;
+    float oy = pvY + (pvH - drawH) * 0.5f;
+    auto mapX = [&](uint8_t gx) -> int { return (int)lroundf(ox + (gx - minX) * sc); };
+    auto mapY = [&](uint8_t gy) -> int { return (int)lroundf(oy + (gy - minY) * sc); };
+
+    // 先画未选中的备选路线（暗灰蓝细线）
+    for (int i = 0; i < cnt; i++) {
+      if (i == rpSelected || rpOpts[i].ptCount < 2) continue;
+      for (int k = 1; k < rpOpts[i].ptCount; k++) {
+        drawThickLineRp(mapX(rpOpts[i].pts[k - 1][0]), mapY(rpOpts[i].pts[k - 1][1]),
+                        mapX(rpOpts[i].pts[k][0]), mapY(rpOpts[i].pts[k][1]),
+                        0x4A69, 0);
+      }
+    }
+
+    // 再画当前选中的路线（高亮路况色粗线）
+    if (rpSelected >= 0 && rpSelected < cnt && rpOpts[rpSelected].ptCount >= 2) {
+      int n = rpOpts[rpSelected].ptCount;
+      uint16_t selCol = (rpOpts[rpSelected].trafficStatus >= 2) ? 0xF9A4
+                      : (rpOpts[rpSelected].trafficStatus == 1) ? 0xFDE0
+                                                                : 0x4E31;
+      for (int k = 1; k < n; k++) {
+        drawThickLineRp(mapX(rpOpts[rpSelected].pts[k - 1][0]), mapY(rpOpts[rpSelected].pts[k - 1][1]),
+                        mapX(rpOpts[rpSelected].pts[k][0]), mapY(rpOpts[rpSelected].pts[k][1]),
+                        selCol, 1);
+      }
+      // 起点（绿点白边）与终点（橙红点白边）
+      int sx = mapX(rpOpts[rpSelected].pts[0][0]);
+      int sy = mapY(rpOpts[rpSelected].pts[0][1]);
+      int ex = mapX(rpOpts[rpSelected].pts[n - 1][0]);
+      int ey = mapY(rpOpts[rpSelected].pts[n - 1][1]);
+      gfx->fillCircle(sx, sy, 5, C_WHITE);
+      gfx->fillCircle(sx, sy, 3, 0x4E31);
+      gfx->fillCircle(ex, ey, 5, C_WHITE);
+      gfx->fillCircle(ex, ey, 3, 0xF9A4);
+    }
   } else {
-    drawAaString(CX, goY + 22, "START NAV", 1.9f, 1.1f, 12.5f, C_BLACK, true);
+    drawTextUTF8Center(CX, pvY + pvH / 2 + 5, "暂无路线形状预览", 0x6B4D);
+  }
+
+  // 4. 紧凑版 1~3 条候选路线选择列表（下移至预览框下方）
+  const int optW = sheetW - 28;
+  const int optH = 34;
+  const int optX = sheetX + 14;
+  const int optStartY = sheetY + 222;
+
+  for (int i = 0; i < cnt; i++) {
+    int cy = optStartY + i * (optH + 4);
+    bool sel = (i == rpSelected);
+    uint16_t bgCol = sel ? 0x09CE : 0x10A2;
+    uint16_t bdCol = sel ? C_CYAN : 0x31A6;
+    gfx->fillRoundRect(optX, cy, optW, optH, 9, bgCol);
+    gfx->drawRoundRect(optX, cy, optW, optH, 9, bdCol);
+
+    // 左侧路况竖条
+    uint16_t tCol = (rpOpts[i].trafficStatus >= 2) ? 0xF9A4 : (rpOpts[i].trafficStatus == 1) ? 0xFDE0 : 0x05E0;
+    gfx->fillRoundRect(optX + 7, cy + 6, 4, optH - 12, 2, tCol);
+
+    // 耗时 + 标签（单位使用 min，避免与距离米混淆）
+    char minBuf[20];
+    snprintf(minBuf, sizeof(minBuf), "%dmin", rpOpts[i].mins);
+    drawTextUTF8Bold(optX + 18, cy + 23, minBuf, C_WHITE);
+    if (rpOpts[i].tag[0]) {
+      int tagX = optX + 18 + getUTF8Width(minBuf) + 8;
+      drawTextUTF8(tagX, cy + 23, rpOpts[i].tag, sel ? C_CYAN : 0xAFBD);
+    }
+
+    // 里程 + 红绿灯（右对齐在单选圆点左侧）
+    char subBuf[40];
+    if (rpOpts[i].lights > 0) {
+      snprintf(subBuf, sizeof(subBuf), "%s %d灯", rpOpts[i].dist, rpOpts[i].lights);
+    } else {
+      snprintf(subBuf, sizeof(subBuf), "%s", rpOpts[i].dist);
+    }
+    int sw = getUTF8Width(subBuf);
+    drawTextUTF8(optX + optW - 34 - sw, cy + 23, subBuf, 0x9CF3);
+
+    // 右侧选中标识圆点
+    if (sel) {
+      aaDisc(optX + optW - 18, cy + optH / 2, 6.0f, C_CYAN);
+      aaDisc(optX + optW - 18, cy + optH / 2, 2.5f, C_BLACK);
+    } else {
+      gfx->drawCircle(optX + optW - 18, cy + optH / 2, 6, 0x4A69);
+    }
+  }
+
+  // 5. 卡片外侧正下方“开始导航”按钮（缩短宽度，柔和深翠绿，独立悬浮与顶部关闭按钮呼应）
+  const int goW = 156, goH = 40;
+  const int goX = CX - goW / 2;
+  const int goY = 408;
+  gfx->fillRoundRect(goX, goY, goW, goH, 20, 0x244B);
+  gfx->drawRoundRect(goX, goY, goW, goH, 20, 0x4E31);
+  if (isChineseLang) {
+    drawTextUTF8BoldCenter(CX, goY + 26, "开始导航", C_WHITE);
+  } else {
+    drawAaString(CX, goY + 20, "START NAV", 1.75f, 1.0f, 11.5f, C_WHITE, true);
   }
 }
 
@@ -557,12 +666,8 @@ static inline void refreshOverlayPage() {
   else if (page == 0) drawWaiting(waitSt);
 }
 
-// 收藏抽屉滚动极速重绘：待机态免重画背景/大时钟 + 异步推屏，消除滑动卡顿
+// 收藏抽屉滚动极速重绘：待机与导航态均免重画底图 + 异步推屏，消除滑动卡顿
 static inline void refreshDestSheetScroll() {
-  if (inNav) {
-    navDirty = true;
-    return;
-  }
   if (page != 0 || !destSheetOpen) return;
   if (!destBgSynced && fbBuf[0] && fbBuf[1]) {
     // 等待上一帧推屏完成后立即归还 flushDone 信号量，严防死锁
@@ -573,7 +678,7 @@ static inline void refreshDestSheetScroll() {
     destBgSynced = true;
   }
   drawDestinationsSheet();
-  drawPageDots();
+  if (!inNav) drawPageDots();
   frameIsMap = true; // 走 flushAsync() 异步推屏，不阻塞触摸采样
   needFlush = true;
 }
@@ -582,14 +687,31 @@ static inline void refreshDestSheetScroll() {
 inline bool routePickerTap(int x, int y) {
   if (!routePickerOpen) return false;
   const int sheetW = 384;
-  const int sheetH = 356;
+  const int sheetH = 342;
   const int sheetX = CX - sheetW / 2;
-  const int sheetY = CX - sheetH / 2;
+  const int sheetY = 58;
+  const int goW = 156, goH = 40;
+  const int goX = CX - goW / 2;
+  const int goY = 408;
+  int cnt = (rpOptCount < MAX_ROUTE_PLAN_OPTS) ? rpOptCount : MAX_ROUTE_PLAN_OPTS;
 
-  // 点击右上角关闭按钮或外部空白区域：取消选路
-  int closeX = sheetX + sheetW - 26;
-  int closeY = sheetY + 26;
-  if ((x - closeX) * (x - closeX) + (y - closeY) * (y - closeY) <= 26 * 26 ||
+  // 优先检查点击卡片外侧正下方“开始导航”按钮
+  if (!routePickerLoading && !rpErrMsg[0] && cnt > 0 &&
+      x >= goX - 10 && x <= goX + goW + 10 && y >= goY - 6 && y <= goY + goH + 8) {
+    CompanionMode::startVibration(80, 35);
+    routePickerOpen = false;
+    routePickerLoading = false;
+    if (bleConnected) {
+      pendingEvt = String("T,RP_GO,") + rpSelected;
+    }
+    refreshOverlayPage();
+    return true;
+  }
+
+  // 点击外侧顶部居中关闭按钮（放大热区半径 44）或外部空白区域：取消选路
+  int closeX = CX;
+  int closeY = 30;
+  if ((x - closeX) * (x - closeX) + (y - closeY) * (y - closeY) <= 44 * 44 ||
       x < sheetX || x > sheetX + sheetW || y < sheetY || y > sheetY + sheetH) {
     routePickerOpen = false;
     routePickerLoading = false;
@@ -601,37 +723,44 @@ inline bool routePickerTap(int x, int y) {
     return true;
   }
 
+  // 检查点击顶部交通工具切换栏（驾车 / 骑行 / 步行，加载中或出错态也支持切换）
+  const int modeW = 106, modeH = 34, modeGap = 8;
+  const int modeStartX = CX - (3 * modeW + 2 * modeGap) / 2;
+  const int modeY = sheetY + 34;
+  for (int m = 0; m < 3; m++) {
+    int bx = modeStartX + m * (modeW + modeGap);
+    if (x >= bx - 2 && x <= bx + modeW + 2 && y >= modeY - 4 && y <= modeY + modeH + 4) {
+      if (m != rpMode || rpErrMsg[0]) {
+        CompanionMode::startVibration(55, 22);
+        rpMode = m;
+        rpOptCount = 0;
+        rpSelected = 0;
+        for (int i = 0; i < MAX_ROUTE_PLAN_OPTS; i++) rpOpts[i].ptCount = 0;
+        rpErrMsg[0] = 0;
+        routePickerErrUntil = 0;
+        routePickerLoading = true;
+        if (bleConnected) pendingEvt = String("T,RP_MODE,") + m;
+        refreshOverlayPage();
+      }
+      return true;
+    }
+  }
+
   if (routePickerLoading || rpErrMsg[0]) return true;
 
-  // 检查点击候选路线项
+  // 检查点击紧凑候选路线项
   const int optW = sheetW - 28;
-  const int optH = 62;
+  const int optH = 34;
   const int optX = sheetX + 14;
-  int optStartY = sheetY + 58;
-  int cnt = (rpOptCount < MAX_ROUTE_PLAN_OPTS) ? rpOptCount : MAX_ROUTE_PLAN_OPTS;
+  const int optStartY = sheetY + 222;
   for (int i = 0; i < cnt; i++) {
-    int cy = optStartY + i * (optH + 8);
-    if (x >= optX && x <= optX + optW && y >= cy && y <= cy + optH) {
+    int cy = optStartY + i * (optH + 4);
+    if (x >= optX && x <= optX + optW && y >= cy - 2 && y <= cy + optH + 2) {
       rpSelected = i;
       CompanionMode::startVibration(50, 20);
       refreshOverlayPage();
       return true;
     }
-  }
-
-  // 检查点击底部“开始导航”按钮
-  const int goW = 220, goH = 44;
-  const int goX = CX - goW / 2;
-  const int goY = sheetY + sheetH - 58;
-  if (x >= goX - 10 && x <= goX + goW + 10 && y >= goY - 8 && y <= goY + goH + 8 && cnt > 0) {
-    CompanionMode::startVibration(80, 35);
-    routePickerOpen = false;
-    routePickerLoading = false;
-    if (bleConnected) {
-      pendingEvt = String("T,RP_GO,") + rpSelected;
-    }
-    refreshOverlayPage();
-    return true;
   }
 
   return true;
@@ -705,6 +834,7 @@ inline bool destSheetTap(int x, int y) {
           rpDestName[sizeof(rpDestName) - 1] = 0;
           rpOptCount = 0;
           rpSelected = 0;
+          for (int k = 0; k < MAX_ROUTE_PLAN_OPTS; k++) rpOpts[k].ptCount = 0;
           rpErrMsg[0] = 0;
           routePickerErrUntil = 0;
           routePickerOpen = true;

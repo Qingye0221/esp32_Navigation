@@ -227,6 +227,8 @@ object NaviBridge {
         else -> PlayerIconAnimator.MODE_CAR
     }
 
+    fun isActive(): Boolean = active
+
     fun syncVehicleMode() {
         BleLink.send("#M,${currentVehicleMode()}")
     }
@@ -676,7 +678,14 @@ object NaviBridge {
         if (c != null) Brightness.updateLocation(c.latitude, c.longitude)
         handler.post {
             if (!arrivalSession.isOpen(epoch)) return@post
-            if (cruising) cruiseIdle.onFix(receivedAt, fixStamp, idleSpeed, idleLat, idleLng, idleAccuracy)
+            if (cruising) {
+                cruiseIdle.onFix(receivedAt, fixStamp, idleSpeed, idleLat, idleLng, idleAccuracy)
+                lastCruiseLocAt = receivedAt
+                lastCruiseLocSrc = "高德"
+                lastCruiseKmh = kmh
+                lastCruiseBearing = loc.bearing
+                cruiseLocCount++
+            }
             RideRecorder.onFix(idleLat,idleLng,fixStamp,receivedWall,idleAccuracy,idleSpeed)
             if (c != null) {
                 myLat = c.latitude; myLng = c.longitude
@@ -1172,6 +1181,76 @@ object NaviBridge {
     private val facPts = LinkedHashMap<String, MapPt>()        // 道路安全提示（按位置合并，20 秒没更新就去掉）
     private var aimlessListener: Any? = null
     private val cruiseIdle = CruiseIdleTimer()
+    private var cruiseLocManager: android.location.LocationManager? = null
+    private var cruiseLocListener: android.location.LocationListener? = null
+    @Volatile private var cruiseUsingOsm = false
+    @Volatile var lastCruiseLocAt = 0L
+        private set
+    @Volatile var lastCruiseLocSrc = ""
+        private set
+    @Volatile var lastCruiseKmh = 0
+        private set
+    @Volatile var lastCruiseBearing = 0f
+        private set
+    @Volatile var cruiseLocCount = 0
+        private set
+
+    fun cruiseStatsText(): String {
+        val age = if (lastCruiseLocAt > 0L) "${(now() - lastCruiseLocAt) / 1000L}秒前" else "暂无定位"
+        val src = lastCruiseLocSrc.ifEmpty { if (cruiseUsingOsm) "系统GPS" else "高德" }
+        val modeTag = if (cruiseUsingOsm) "OSM" else "高德"
+        return "定位：$age · 来源$src($modeTag) · 次数$cruiseLocCount · ${lastCruiseKmh}km/h · ${lastCruiseBearing.roundToInt()}°"
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun startCruiseFallbackLocation(context: Context) {
+        if (cruiseLocListener != null) return
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? android.location.LocationManager ?: return
+        val listener = android.location.LocationListener { loc ->
+            if (!cruising) return@LocationListener
+            val receivedAt = now()
+            // 若处于高德模式且高德定位在 5 秒内仍正常回调，避免双源坐标打架
+            if (!cruiseUsingOsm && lastCruiseLocSrc == "高德" && receivedAt - lastCruiseLocAt < 5000L) return@LocationListener
+            val gcj = MapGeo.wgsToGcj(loc.latitude, loc.longitude)
+            val lat = gcj[0]; val lng = gcj[1]
+            val kmh = (loc.speed * 3.6f).roundToInt().coerceAtLeast(0)
+            val bearing = if (loc.hasBearing()) loc.bearing else lastCruiseBearing
+            handler.post {
+                if (!cruising) return@post
+                lastCruiseLocAt = receivedAt
+                lastCruiseLocSrc = "系统GPS"
+                lastCruiseKmh = kmh
+                lastCruiseBearing = bearing
+                cruiseLocCount++
+                speedKmhNow = kmh; uiSpeed = kmh; uiBearing = bearing
+                myLat = lat; myLng = lng
+                val acc = if (loc.hasAccuracy()) loc.accuracy.toDouble() else 15.0
+                cruiseIdle.onFix(receivedAt, loc.time, kmh.toDouble(), lat, lng, acc)
+                RideRecorder.onFix(lat, lng, loc.time, System.currentTimeMillis(), acc, kmh.toDouble())
+                MapFeeder.onLocation(lat, lng, bearing, kmh)
+                val m = "#v,$kmh"
+                if (m != lastSpeedMsg) { lastSpeedMsg = m; BleLink.send(m) }
+            }
+        }
+        try {
+            if (lm.isProviderEnabled(android.location.LocationManager.GPS_PROVIDER)) {
+                lm.requestLocationUpdates(android.location.LocationManager.GPS_PROVIDER, 1000L, 1f, listener, Looper.getMainLooper())
+            }
+            if (lm.isProviderEnabled(android.location.LocationManager.NETWORK_PROVIDER)) {
+                lm.requestLocationUpdates(android.location.LocationManager.NETWORK_PROVIDER, 2000L, 5f, listener, Looper.getMainLooper())
+            }
+            cruiseLocManager = lm
+            cruiseLocListener = listener
+        } catch (_: SecurityException) {
+        } catch (_: Exception) { }
+    }
+
+    private fun stopCruiseFallbackLocation() {
+        val l = cruiseLocListener ?: return
+        try { cruiseLocManager?.removeUpdates(l) } catch (_: Exception) { }
+        cruiseLocListener = null
+        cruiseLocManager = null
+    }
 
     private val cruiseTick = object : Runnable {
         override fun run() {
@@ -1183,6 +1262,10 @@ object NaviBridge {
                 cruiseRaw = lastInfo
                 return
             }
+            // 高德模式下若超过 6 秒未收到定位，自动挂载系统 GPS 兜底，避免移动后地图停更
+            if (!cruiseUsingOsm && cruiseLocListener == null && t - lastCruiseLocAt > 6000L) {
+                appContext?.let { startCruiseFallbackLocation(it) }
+            }
             trackCamera()
             if (facPts.values.removeAll { t - it.at > 20_000 }) pushCamMap()
             if (cruiseCamPts.isNotEmpty() && cruiseCamPts[0].at != 0L && t - cruiseCamPts[0].at > 20_000) { cruiseCamPts = emptyList(); pushCamMap() }
@@ -1192,31 +1275,45 @@ object NaviBridge {
 
     /** 开始巡航（不设目的地）：返回 null = 成功，否则是出错原因 */
     fun startCruise(context: Context): String? {
-        val n = attach(context) ?: return lastInfo
-        // 新版 SDK 的巡航回调在单独的 AimlessModeListener 里：有就挂上
-        try {
-            val cls = Class.forName("com.amap.api.navi.AimlessModeListener")
-            val l = Proxy.newProxyInstance(cls.classLoader, arrayOf(cls)) { proxy, m, a ->
-                when (m.name) {
-                    "hashCode" -> return@newProxyInstance System.identityHashCode(proxy)
-                    "equals" -> return@newProxyInstance (proxy === a?.getOrNull(0))
-                    "toString" -> return@newProxyInstance "MotoNavCruise"
-                    else -> handler.post { onCruiseCallback(m.name, a) }
+        appContext = context.applicationContext
+        val osmOnly = MapFeeder.source == MapFeeder.SRC_OSM
+        cruiseUsingOsm = osmOnly
+        lastCruiseLocAt = now()
+        lastCruiseLocSrc = ""
+        lastCruiseKmh = 0
+        lastCruiseBearing = 0f
+        cruiseLocCount = 0
+        if (!osmOnly) {
+            val n = attach(context) ?: return lastInfo
+            // 新版 SDK 的巡航回调在单独的 AimlessModeListener 里：有就挂上
+            try {
+                val cls = Class.forName("com.amap.api.navi.AimlessModeListener")
+                val l = Proxy.newProxyInstance(cls.classLoader, arrayOf(cls)) { proxy, m, a ->
+                    when (m.name) {
+                        "hashCode" -> return@newProxyInstance System.identityHashCode(proxy)
+                        "equals" -> return@newProxyInstance (proxy === a?.getOrNull(0))
+                        "toString" -> return@newProxyInstance "MotoNavCruise"
+                        else -> handler.post { onCruiseCallback(m.name, a) }
+                    }
+                    defaultValue(m.returnType)
                 }
-                defaultValue(m.returnType)
-            }
-            if (Refl.call(n, "addAimlessModeListener", l).first) aimlessListener = l
-        } catch (_: Throwable) { }
-        // 3 = 电子眼和特殊道路设施都播报
-        if (!Refl.call(n, "startAimlessMode", 3).first) return "这个版本的高德 SDK 不支持巡航模式"
+                if (Refl.call(n, "addAimlessModeListener", l).first) aimlessListener = l
+            } catch (_: Throwable) { }
+            // 3 = 电子眼和特殊道路设施都播报
+            if (!Refl.call(n, "startAimlessMode", 3).first) return "这个版本的高德 SDK 不支持巡航模式"
+            // 显式确保高德 GPS 定位已开启（部分设备未进导航时巡航可能不吐 onLocationChange）
+            Refl.call(n, "startGPS")
+        }
         cruiseIdle.start(now())
         cruising = true
+        NavService.updateWakeLock()
         RideRecorder.start("巡航","巡航")
-        cruiseRaw = "巡航已开始，等高德发来数据…"
+        cruiseRaw = if (osmOnly) "OSM 巡航已开始，使用系统 GPS 定位" else "巡航已开始，等高德发来数据…"
         lastInfo = "巡航中"
         BleLink.send("#z,1")
         PlayerIconAnimator.reset()
         syncVehicleMode()
+        if (osmOnly) startCruiseFallbackLocation(context.applicationContext)
         // 原地进巡航加速：若已有坐标，立即通知 MapFeeder 预取地图，无需等待下一次定位周期
         if (!myLat.isNaN() && !myLng.isNaN()) {
             MapFeeder.onLocation(myLat, myLng, 0f, 0)
@@ -1241,12 +1338,16 @@ object NaviBridge {
         if (!cruising) return
         arrivalSession.cancel(arrivalSession.generation())
         cruising = false
+        stopCruiseFallbackLocation()
         RideRecorder.stop()
         cruiseIdle.stop()
         handler.removeCallbacks(cruiseTick)
-        Refl.call(navi, "stopAimlessMode")
-        aimlessListener?.let { Refl.call(navi, "removeAimlessModeListener", it) }
+        if (!cruiseUsingOsm) {
+            Refl.call(navi, "stopAimlessMode")
+            aimlessListener?.let { Refl.call(navi, "removeAimlessModeListener", it) }
+        }
         aimlessListener = null
+        NavService.updateWakeLock()
         BleLink.send("#z,0")
     }
 

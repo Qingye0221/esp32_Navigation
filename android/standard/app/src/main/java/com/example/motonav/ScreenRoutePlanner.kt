@@ -6,6 +6,8 @@ import android.os.Looper
 import com.amap.api.navi.AMapNavi
 import com.amap.api.navi.model.AMapNaviPath
 import com.amap.api.navi.model.NaviLatLng
+import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -31,6 +33,25 @@ object ScreenRoutePlanner {
 
     private fun formatDist(meters: Int): String {
         return if (meters >= 1000) String.format("%.1fkm", meters / 1000.0) else "${meters}m"
+    }
+
+    /**
+     * 圆屏端切换交通工具（0:驾车 1:骑行 2:步行）后立即按新模式重算
+     */
+    fun replanWithMode(context: Context, mode: Int) {
+        val c = context.applicationContext
+        val normalized = LocalRouting.normalize(mode)
+        c.getSharedPreferences("motonav", Context.MODE_PRIVATE)
+            .edit()
+            .putInt("direct_route_mode", normalized)
+            .apply()
+        NaviBridge.directRouteMode = normalized
+        NaviBridge.syncVehicleMode()
+        if (!destLat.isFinite() || !destLng.isFinite() || (destLat == 0.0 && destLng == 0.0)) {
+            BleLink.send("#RP,ERR,请先选择目的地")
+            return
+        }
+        planForScreen(c, destName, destAddr, destLat, destLng)
     }
 
     /**
@@ -156,7 +177,98 @@ object ScreenRoutePlanner {
             val trafficStatus = evalTrafficStatus(p)
             BleLink.send("#RP,ADD,$idx,$tag,$mins,$distStr,$lights,$trafficStatus")
         }
+
+        // 将所有候选路线按联合包围盒等比投影到 0..255，抽稀后作为纯矢量形状下发给圆屏预览对比
+        val geoPackets = encodeRouteGeometries(ids.mapNotNull { pathsMap[it] })
+        for ((idx, hex) in geoPackets.withIndex()) {
+            if (hex.isNotEmpty()) {
+                BleLink.send("#RP,GEO,$idx,$hex")
+            }
+        }
         BleLink.send("#RP,SHOW")
+    }
+
+    /**
+     * 将多条候选路线的经纬度坐标统一等比例投影到 [12..243] 整数空间，
+     * 并按累积弧长均匀采样为最多 24 个点，编码为连续 2 位十六进制 xxyy 字符串（单条 <= 96 字符）。
+     */
+    private fun encodeRouteGeometries(paths: List<AMapNaviPath>, maxPts: Int = 24): List<String> {
+        if (paths.isEmpty()) return emptyList()
+        var minLat = Double.POSITIVE_INFINITY
+        var maxLat = Double.NEGATIVE_INFINITY
+        var minLng = Double.POSITIVE_INFINITY
+        var maxLng = Double.NEGATIVE_INFINITY
+
+        val rawLists = paths.map { p ->
+            val list = try { p.coordList } catch (_: Throwable) { null }
+            list?.filter { it.latitude.isFinite() && it.longitude.isFinite() } ?: emptyList()
+        }
+        for (pts in rawLists) {
+            for (pt in pts) {
+                if (pt.latitude < minLat) minLat = pt.latitude
+                if (pt.latitude > maxLat) maxLat = pt.latitude
+                if (pt.longitude < minLng) minLng = pt.longitude
+                if (pt.longitude > maxLng) maxLng = pt.longitude
+            }
+        }
+        if (!minLat.isFinite() || !maxLat.isFinite() || !minLng.isFinite() || !maxLng.isFinite()) {
+            return paths.map { "" }
+        }
+
+        val midLatRad = Math.toRadians((minLat + maxLat) * 0.5)
+        val lngScale = cos(midLatRad).coerceAtLeast(0.2)
+        val spanLng = max(1e-6, (maxLng - minLng) * lngScale)
+        val spanLat = max(1e-6, maxLat - minLat)
+        val maxSpan = max(spanLng, spanLat)
+
+        // 投影到 [12..243]，四周保留安全边距并居中
+        val box = 231.0
+        val pad = 12.0
+        val offX = pad + (box - spanLng / maxSpan * box) * 0.5
+        val offY = pad + (box - spanLat / maxSpan * box) * 0.5
+
+        fun projX(lng: Double): Int =
+            (offX + (lng - minLng) * lngScale / maxSpan * box).roundToInt().coerceIn(0, 255)
+        fun projY(lat: Double): Int =
+            (offY + (maxLat - lat) / maxSpan * box).roundToInt().coerceIn(0, 255)
+
+        return rawLists.map { pts ->
+            if (pts.size < 2) {
+                ""
+            } else {
+                val sampled = resampleByArcLength(pts, maxPts)
+                val sb = StringBuilder(sampled.size * 4)
+                for (pt in sampled) {
+                    val x = projX(pt.longitude)
+                    val y = projY(pt.latitude)
+                    sb.append(String.format("%02X%02X", x, y))
+                }
+                sb.toString()
+            }
+        }
+    }
+
+    private fun resampleByArcLength(pts: List<NaviLatLng>, maxPts: Int): List<NaviLatLng> {
+        if (pts.size <= maxPts) return pts
+        val cum = DoubleArray(pts.size)
+        for (i in 1 until pts.size) {
+            val dLat = pts[i].latitude - pts[i - 1].latitude
+            val dLng = pts[i].longitude - pts[i - 1].longitude
+            cum[i] = cum[i - 1] + hypot(dLat, dLng)
+        }
+        val total = cum.last()
+        if (total <= 1e-9) return listOf(pts.first(), pts.last())
+
+        val out = ArrayList<NaviLatLng>(maxPts)
+        var j = 1
+        for (k in 0 until maxPts) {
+            val target = total * k / (maxPts - 1)
+            while (j < pts.size - 1 && cum[j] < target) j++
+            out.add(pts[j])
+        }
+        out[0] = pts.first()
+        out[out.lastIndex] = pts.last()
+        return out
     }
 
     private fun evalTrafficStatus(p: AMapNaviPath): Int {

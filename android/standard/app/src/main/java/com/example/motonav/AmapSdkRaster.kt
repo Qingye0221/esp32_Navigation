@@ -129,7 +129,12 @@ object AmapSdkRaster {
             if(includeBuildings && half <= 1200.0) {
                 try {
                     val roofs=raw.clone()
-                    for(ty in 0..1)for(tx in 0..1) {
+                    val tileOrder = listOf(0 to 0, 1 to 0, 0 to 1, 1 to 1).sortedBy { (tx, ty) ->
+                        val tcx = x0 + tx * 1200 + 600.0
+                        val tcy = y0 - ty * 1200 - 600.0
+                        (tcx - cx) * (tcx - cx) + (tcy - cy) * (tcy - cy)
+                    }
+                    for((tx, ty) in tileOrder) {
                         cancelled()
                         val x=x0+tx*1200;val y=y0-ty*1200
                         val key="${f.refLat}_${f.refLng}_${x}_${y}"

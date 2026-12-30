@@ -652,6 +652,8 @@ class RoutePlanActivity : AppCompatActivity() {
                 }
                 intent.putExtra(EXTRA_MODE, routeMode)
                 getSharedPreferences("motonav", MODE_PRIVATE).edit().putInt("direct_route_mode", routeMode).apply()
+                NaviBridge.directRouteMode = routeMode
+                NaviBridge.syncVehicleMode()
                 if (isTravel && vias.isNotEmpty()) {
                     clearVias(); Toast.makeText(this, "骑行/步行采用直达规划，已清除途经点", Toast.LENGTH_LONG).show()
                 }

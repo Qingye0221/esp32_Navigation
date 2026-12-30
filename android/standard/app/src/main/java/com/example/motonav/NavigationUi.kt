@@ -3,6 +3,6 @@ package com.example.motonav
 import android.content.Context
 
 object NavigationUi {
-    fun active(): Boolean = (WebMotorGuide.active && !WebMotorGuide.arrived) || NaviBridge.hasActiveNavigation()
+    fun active(): Boolean = (WebMotorGuide.active && !WebMotorGuide.arrived) || NaviBridge.hasActiveNavigation() || NaviBridge.cruising
 }
 

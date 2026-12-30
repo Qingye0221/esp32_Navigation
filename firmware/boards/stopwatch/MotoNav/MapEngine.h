@@ -61,7 +61,7 @@ void setCrossActive(bool on) {
   crossTargetProg = on ? 1.0f : 0.0f;
   crossAnimAt = millis();
 }
-#define BLD3D_MAX_BYTES (32 * 1024)
+#define BLD3D_MAX_BYTES (64 * 1024)
 void map3dInit();
 void parseBld3D(const uint8_t *p, uint32_t len);
 void raster3DRows(int y0, int y1, int);
@@ -1746,14 +1746,24 @@ void handleBulk(const uint8_t *d, int n) {
   uint32_t total = (uint32_t)rd32(d + 7), off = (uint32_t)rd32(d + 11);
   if (type < 1 || type > 7) return;
   Bulk &b = bulks[type];
-  if (!b.buf || total == 0 || total > b.cap || parts == 0 || parts > 4096 || seq >= parts) return;
+  if (!b.buf || total == 0 || total > b.cap || parts == 0 || parts > 4096 || seq >= parts) {
+    static int lastBadType = -1, lastBadId = -1;
+    if (type != lastBadType || id != lastBadId) {
+      lastBadType = type; lastBadId = id;
+      pushPendingAck("N," + String(type) + "," + String(id));
+    }
+    return;
+  }
   if (id != b.id || total != b.total || parts != b.parts) {     // 新的一份：从头开始收
     b.id = id; b.total = total; b.parts = parts; b.got = 0; b.done = false;
     memset(b.mask, 0, sizeof(b.mask));
   }
   if (b.done) { pushPendingAck("K," + String(type) + "," + String(id)); return; }   // 重复的：再确认一次
   uint32_t len = n - 15;
-  if (off >= total) return;
+  if (off >= total) {
+    pushPendingAck("N," + String(type) + "," + String(id));
+    return;
+  }
   if (off + len > total) len = total - off;
   if (!(b.mask[seq >> 3] & (1 << (seq & 7)))) {
     memcpy(b.buf + off, d + 15, len);

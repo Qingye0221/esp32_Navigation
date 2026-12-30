@@ -175,6 +175,7 @@ object MapFeeder {
     private var lastWireBytes = 0
     private var chunkAcked = false
     private var chunkSentAt = 0L
+    private var chunkResendCount = 0
     private var chunkDeliveryId = -1
     private var chunkDeliveryStart = 0L
     private var chunkBaseBytes: ByteArray? = null
@@ -604,7 +605,10 @@ object MapFeeder {
         val offline=offlineMaps
         val knownBuildings=if(src==SRC_AMAP && buildingMode() && !chunkSat)chunkBytes else null
         worker.execute {
-          if (serial != requestSerial || routeOnly()) return@execute
+          if (serial != requestSerial || routeOnly()) {
+              handler.post { if (serial == requestSerial) fetching = false }
+              return@execute
+          }
           try {
             var bytes: ByteArray? = null
             var type = TYPE_RASTER
@@ -638,7 +642,7 @@ object MapFeeder {
                     val bld3d = res.bld3dBytes
                     if (bld3d != null) {
                         handler.post {
-                            if (serial != requestSerial || routeOnly()) return@post
+                            if (routeOnly() || src != source) return@post
                             bld3dId = (bld3dId + 1) and 0xFF
                             bld3dBytes = bld3d
                             bld3dAcked = false
@@ -704,7 +708,7 @@ object MapFeeder {
                                 routeXY = lastRouteXY,
                                 onBuildings3DReady = { bldData ->
                                     handler.post {
-                                        if (serial != requestSerial || routeOnly()) return@post
+                                        if (routeOnly() || src != source) return@post
                                         bld3dId = (bld3dId + 1) and 0xFF
                                         bld3dBytes = bldData
                                         bld3dAcked = false
@@ -823,7 +827,7 @@ object MapFeeder {
         val b = chunkBytes ?: return
         if (!enabled || routeOnly()) return
         chunkSentAt = now()
-        if (chunkDeliveryId != chunkId) { chunkDeliveryId = chunkId; chunkDeliveryStart = chunkSentAt }
+        if (chunkDeliveryId != chunkId) { chunkDeliveryId = chunkId; chunkDeliveryStart = chunkSentAt; chunkResendCount = 0 }
         val plain = if (chunkType == TYPE_RASTER && !buildingMode()) RasterPacket.forLegacy(b) else b
         chunkSentPlainBytes = plain
         val wire = if (chunkType == TYPE_RASTER) {
@@ -925,6 +929,7 @@ object MapFeeder {
         handler.post {
             if (!routeOnly() && type == chunkType && id == chunkId) {
                 nackCount = 0
+                chunkResendCount = 0
                 if (!chunkAcked) {
                     val delMs = (now() - chunkDeliveryStart).coerceAtLeast(50L)
                     baseDeliverySeconds = (delMs / 1000.0).coerceIn(0.2, 60.0)
@@ -1031,10 +1036,23 @@ object MapFeeder {
         val nowMs = now()
         if (nowMs - BleLink.lastBulkTxAt < 3000L) return
         if (chunkBytes != null && !chunkAcked && nowMs - chunkSentAt > RESEND_MS) {
-            bleResendChunks++
-            haveConfirmedChunk = false
-            confirmedRasterBytes = null
-            sendChunk()
+            val staleDist = if (havePose && haveChunk) maxOf(kotlin.math.abs(poseX - chunkCx), kotlin.math.abs(poseY - chunkCy)) else 0.0
+            val movedPastChunk = offlineMaps == null && haveChunk && staleDist >= chunkHalf * 0.85
+            if (chunkResendCount >= 3 || movedPastChunk) {
+                // 连续重发仍无确认或已明显驶出旧块范围：放弃卡住的旧块，让下次定位直接抓新位置底图
+                chunkResendCount = 0
+                haveChunk = false
+                chunkAcked = true
+                chunkBytes = null
+                lastFetchFail = 0L
+                status = "旧底图确认超时，准备重新抓取当前位置"
+            } else {
+                chunkResendCount++
+                bleResendChunks++
+                haveConfirmedChunk = false
+                confirmedRasterBytes = null
+                sendChunk()
+            }
         }
         if (routeBytes != null && !routeAcked && nowMs - routeSentAt > RESEND_MS) sendRoute()
         if (ghostBytes != null && !ghostAcked && nowMs - ghostSentAt > RESEND_MS) sendGhost()
@@ -1049,6 +1067,17 @@ object MapFeeder {
         frame!=null,haveChunk && chunkBytes!=null && !chunkAcked,
         BleLink.bulkProgress(chunkType,chunkId) ?: -1,fetching,
         lastFetchFail>0 && (status.contains("失败") || status.contains("内存不足")),haveConfirmedChunk && chunkAcked)
+
+    fun cruiseMapStatsText(): String {
+        val distStr = if (havePose && haveChunk) {
+            val d = kotlin.math.hypot(poseX - chunkCx, poseY - chunkCy).roundToInt()
+            "偏移${d}m/${(chunkHalf).roundToInt()}m"
+        } else "待首块"
+        val ble = bleStatsCompact()
+        val failNote = if (lastFetchFail > 0L && status.contains("失败")) "\n原因：$status" else ""
+        return "底图：${sourceName()} · ${loadingStatus()} · $distStr" +
+            (if (ble.isNotEmpty()) "\n$ble" else "") + failNote
+    }
 
     fun bleStatsCompact(): String {
         if (bleTxChunks <= 0) return ""

@@ -38,8 +38,8 @@ android {
         applicationId = providers.gradleProperty("personalApplicationId").getOrElse("org.esp32nav.companion")
         minSdk = 26
         targetSdk = 35
-        versionCode = 141
-        versionName = "8.3.26-ui.11"
+        versionCode = 142
+        versionName = "8.3.26-ui.12"
         ndk { abiFilters += setOf("arm64-v8a") }
     }
 

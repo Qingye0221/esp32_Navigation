@@ -15,9 +15,9 @@
 //   sampleRasterBilinear, viceAAQuad, mapPolyline, aaDisc, drawTrafficLight,
 //   printOutlined, obsAdd, routeUAt, routePt, CURVE_COL, ROUTE_WEATHER
 
-#define BLD3D_MAX_BYTES  (32 * 1024)
-#define BLD3D_MAX_ITEMS  256
-#define BLD3D_MAX_VERTS  2048
+#define BLD3D_MAX_BYTES  (64 * 1024)
+#define BLD3D_MAX_ITEMS  800
+#define BLD3D_MAX_VERTS  8192
 
 struct Bld3DItem {
   int16_t minx, miny, maxx, maxy;
@@ -43,6 +43,20 @@ void parseBld3D(const uint8_t *p, uint32_t len) {
   bld3dValid = false;
   bld3dN = 0;
   if (!bld3dItems || !bld3dVerts || !p || len < 12) return;
+  if (len >= 10 && p[0] == 'Z' && p[1] == 'B' && p[2] == 'L' && p[3] == 'D') {
+    uint32_t rawLen = (uint32_t)p[4] | ((uint32_t)p[5] << 8) | ((uint32_t)p[6] << 16) | ((uint32_t)p[7] << 24);
+    if (rawLen < 12 || rawLen > RASTER_MAX_BYTES || !rasterUnpackBuf) return;
+    if (!viceInflater) viceInflater = (tinfl_decompressor *)malloc(sizeof(tinfl_decompressor));
+    if (!viceInflater) return;
+    tinfl_init(viceInflater);
+    size_t inBytes = len - 8, outBytes = rawLen;
+    tinfl_status status = tinfl_decompress(viceInflater, p + 8, &inBytes,
+        rasterUnpackBuf, rasterUnpackBuf, &outBytes,
+        TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+    if (status != TINFL_STATUS_DONE || inBytes != len - 8 || outBytes != rawLen) return;
+    p = rasterUnpackBuf;
+    len = rawLen;
+  }
   int frame = (int)(p[0] | (p[1] << 8));
   int32_t ox = (int32_t)((uint32_t)p[2] | ((uint32_t)p[3] << 8) | ((uint32_t)p[4] << 16) | ((uint32_t)p[5] << 24));
   int32_t oy = (int32_t)((uint32_t)p[6] | ((uint32_t)p[7] << 8) | ((uint32_t)p[8] << 16) | ((uint32_t)p[9] << 24));
@@ -63,7 +77,7 @@ void parseBld3D(const uint8_t *p, uint32_t len) {
     uint8_t hM   = p[pos + 8];
     uint8_t nv   = p[pos + 9];
     pos += 10;
-    if (nv < 3 || nv > 8 || pos + (uint32_t)nv * 4 > len) break;
+    if (nv < 3 || nv > 20 || pos + (uint32_t)nv * 4 > len) break;
     if (vPos + nv > BLD3D_MAX_VERTS) break;
     Bld3DItem &it = bld3dItems[outN];
     it.minx = minx; it.miny = miny; it.maxx = maxx; it.maxy = maxy;
@@ -485,6 +499,8 @@ static inline int clipPolyNearZ(const float *ix, const float *iy, const float *i
   return outN;
 }
 
+static inline void fillPoly3D(uint16_t *fb, const float *xs, const float *ys, int n, uint16_t color);
+
 __attribute__((optimize("O3")))
 void drawBuildings3D() {
   if (!bld3dValid || bld3dFrame != posFrame || bld3dN <= 0 || !bld3dItems || !bld3dVerts) return;
@@ -499,10 +515,11 @@ void drawBuildings3D() {
   const float camF    = cam3d.camF;
   const float py3d    = cam3d.py3d;
   const float nearZ   = cam3d.nearZ;
-  const float maxViewD = 650.0f / cam3d.sc;
-  const float maxLatR  = 420.0f / cam3d.sc;
+  const float maxViewD = 820.0f / cam3d.sc;
+  const float maxLatR  = 540.0f / cam3d.sc;
 
-  Bld3DSortEntry vis[64];
+  const int VIS_MAX = 180;
+  Bld3DSortEntry vis[VIS_MAX];
   int visN = 0;
 
   for (int i = 0; i < bld3dN; i++) {
@@ -527,7 +544,7 @@ void drawBuildings3D() {
       float syTop = py3d - camF * (ycTop / zcTop);
       if (syTop > (float)LCD_HEIGHT + 8.0f) continue;
     }
-    if (visN < 64) {
+    if (visN < VIS_MAX) {
       vis[visN++] = {(uint16_t)i, D};
     } else {
       // 替换最远的一栋（优先保留近处）
@@ -549,24 +566,24 @@ void drawBuildings3D() {
     vis[j + 1] = key;
   }
 
-  // 多主题对齐配色（日间 / 夜间）
+  // 多主题柔和蓝灰建筑层次配色（对齐高质感 3D 城市场景）
   uint16_t roofCol, wallLight, wallDark, edgeCol;
   const int st = styleIdx();
-  if (st == 0) { // 经典原版
-    roofCol   = nightOn ? 0x2965 : 0xF7BE;
-    wallLight = nightOn ? 0x2124 : 0xCE79;
-    wallDark  = nightOn ? 0x10A3 : 0x9CF3;
-    edgeCol   = nightOn ? 0x4A69 : 0xAD55;
+  if (st == 0) { // 经典原版：通透蓝灰建筑群
+    roofCol   = nightOn ? 0x2965 : 0xDEFB;
+    wallLight = nightOn ? 0x2124 : 0xB5D9;
+    wallDark  = nightOn ? 0x10A3 : 0x7B92;
+    edgeCol   = nightOn ? 0x4A69 : 0xEF7F;
   } else if (st == 1) { // 罪恶都市
-    roofCol   = nightOn ? 0x390C : 0xF73B;
-    wallLight = nightOn ? 0x28A9 : 0xD5B6;
-    wallDark  = nightOn ? 0x1846 : 0x9C32;
-    edgeCol   = nightOn ? 0x78EC : 0xF258;
+    roofCol   = nightOn ? 0x390C : 0xE67E;
+    wallLight = nightOn ? 0x28A9 : 0x9C55;
+    wallDark  = nightOn ? 0x1846 : 0x6B2F;
+    edgeCol   = nightOn ? 0x78EC : 0xF45B;
   } else if (st == 5) { // 极简黑白
-    roofCol   = nightOn ? 0x3186 : 0xFFFF;
-    wallLight = nightOn ? 0x2104 : 0xD6BA;
-    wallDark  = nightOn ? 0x1082 : 0xA514;
-    edgeCol   = nightOn ? 0x528A : 0x8410;
+    roofCol   = nightOn ? 0x3186 : 0xE73E;
+    wallLight = nightOn ? 0x2104 : 0xB5D9;
+    wallDark  = nightOn ? 0x1082 : 0x84B5;
+    edgeCol   = nightOn ? 0x528A : 0xF7DF;
   } else {
     roofCol   = blendF(TH.block, TH.road, 64);
     wallLight = blendF(TH.block, TH.road, 128);
@@ -574,16 +591,21 @@ void drawBuildings3D() {
     edgeCol   = TH.road;
   }
 
-  float crx[8], cry[8];
-  float bxc[8], byc[8], bzc[8];
-  float txc[8], tyc[8], tzc[8];
+  float crx[20], cry[20];
+  float bxc[20], byc[20], bzc[20];
+  float txc[20], tyc[20], tzc[20];
 
   for (int vi = 0; vi < visN; vi++) {
     const Bld3DItem &it = bld3dItems[vis[vi].idx];
     int nv = it.nVerts;
-    if (nv < 3 || nv > 8) continue;
+    if (nv < 3 || nv > 20) continue;
     float h = (float)it.heightM * cam3d.bldgScale;
     if (h < 1.0f) continue;
+
+    // 两级 LOD：远景小楼跳过屋顶 AA 描边，大幅降低高密度楼群渲染耗时
+    float depth = vis[vi].depth;
+    float approxPxH = (depth > 1.0f) ? (h * camF / depth) : 99.0f;
+    bool drawOutline = (depth < 420.0f) && (approxPxH >= 10.0f);
 
     bool anyInFront = false;
     float vzB = -camH;
@@ -633,20 +655,22 @@ void drawBuildings3D() {
       fillConvexPoly3D(fb, qx, qy, wn, sunny ? wallLight : wallDark);
     }
 
-    // 2. 绘制屋顶平面与细描边（近裁剪面裁剪，允许高楼屋顶突破地平线）
-    float rox[9], roy[9], roz[9];
+    // 2. 绘制屋顶平面（改用 fillPoly3D 原生支持凹多边形、L型与椭圆体育场）与 LOD 描边
+    float rox[22], roy[22], roz[22];
     int rn = clipPolyNearZ(txc, tyc, tzc, nv, nearZ, rox, roy, roz);
     if (rn >= 3) {
-      float rx2d[9], ry2d[9];
+      float rx2d[22], ry2d[22];
       for (int p = 0; p < rn; p++) {
         float s = camF / roz[p];
         rx2d[p] = CX + rox[p] * s;
         ry2d[p] = py3d - roy[p] * s;
       }
-      fillConvexPoly3D(fb, rx2d, ry2d, rn, roofCol);
-      for (int p = 0; p < rn; p++) {
-        int pn = (p + 1 == rn) ? 0 : p + 1;
-        drawLine3DClip(fb, rx2d[p], ry2d[p], rx2d[pn], ry2d[pn], edgeCol);
+      fillPoly3D(fb, rx2d, ry2d, rn, roofCol);
+      if (drawOutline) {
+        for (int p = 0; p < rn; p++) {
+          int pn = (p + 1 == rn) ? 0 : p + 1;
+          drawLine3DClip(fb, rx2d[p], ry2d[p], rx2d[pn], ry2d[pn], edgeCol);
+        }
       }
     }
   }

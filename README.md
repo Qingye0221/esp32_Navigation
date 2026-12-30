@@ -92,6 +92,7 @@
 
 #### 苹果端（iOS）—— 开源共建中
 - **现状说明**：iOS 端已完成现代深色卡片 UI、SwiftUI 全场景路线规划及多出行模式支持；
+- **已知限制（专辑封面）**：受 iOS 系统权限与蓝牙 AMS 协议限制，第三方 App 无法直接读取网易云音乐、QQ 音乐等第三方播放器的专辑封面（系统 `MPMusicPlayerController` 仅支持 Apple Music / 系统音乐库，AMS 本身不传图片）；且当前仓库 iOS 代码尚未实现 `type: 6` 专辑封面推流与在线封面兜底拉取。后续适配可参考 Android 端的 `CoverFeeder.kt` / `CoverPacket.java` 与 iOS 端 `LyricsBridge.swift` 的在线匹配思路补充实现。
 - **开源共建**：由于项目维护者缺乏日常 iOS 真机调试资源，iOS 端未做编译路测，非常欢迎熟悉 Swift / iOS 开发的社区朋友提交 PR 共同完善！
 
 ---

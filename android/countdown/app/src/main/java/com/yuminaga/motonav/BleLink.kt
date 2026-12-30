@@ -647,11 +647,13 @@ object BleLink {
     // ================= 发送 =================
 
     @Volatile private var destSeq = 0
+    @Volatile private var rpSeq = 0
 
     /** 文字消息的类型：同类型在队列里只保留最新一条 */
     private fun keyOf(msg: String): String = when {
         msg == "#GB?" -> "#GB?"
         msg.startsWith("#DEST,") -> "DEST:" + (++destSeq)
+        msg.startsWith("#RP,") -> "RP:" + (++rpSeq)
         // v6.3 "#D角度"、v7.2 "#L毫秒" 这类没有逗号的：按前两个字符算同一类（只留最新的）
         msg.startsWith("#") -> if (msg.contains(',')) msg.substringBefore(',') else msg.take(2)
         msg == "P" -> "P"
@@ -671,7 +673,7 @@ object BleLink {
                 imgQueue.clear()
             }
             // 一次性交互/提示指令（心跳、沿途搜结果 #QA、寻车信标 #PKB、选路浮层 #RP）不写入重连补发缓存
-            val isTransient = k == "P" || k == "#GB?" || k.startsWith("DEST:") ||
+            val isTransient = k == "P" || k == "#GB?" || k.startsWith("DEST:") || k.startsWith("RP:") ||
                 k == "#QA" || k == "#PKB" || k == "#RP" ||
                 msg.startsWith("#QA,") || msg.startsWith("#PKB,") || msg.startsWith("#RP,")
             if (!isTransient) lastState[k] = msg

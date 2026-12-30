@@ -274,10 +274,9 @@ object MvtDecoder {
             }
             for (ring in rings) {
                 if (ring.size < 6) continue
-                val hull = convexHull(ring)
-                val poly = simplifyToMaxVerts(hull, 8)
+                val poly = simplifyToMaxVerts(ring, 16)
                 val nv = poly.size / 2
-                if (nv < 3 || nv > 8) continue
+                if (nv < 3 || nv > 16) continue
                 ensureCcw(poly)
                 var minx = Int.MAX_VALUE; var miny = Int.MAX_VALUE
                 var maxx = Int.MIN_VALUE; var maxy = Int.MIN_VALUE
@@ -495,10 +494,10 @@ object MvtDecoder {
         val ox = cx.roundToInt()
         val oy = cy.roundToInt()
         val hasRoute = routeXY != null && routeXY.size >= 4
-        val maxD2 = if (hasRoute) 260.0 * 260.0 else 900.0 * 900.0
+        val maxD2 = if (hasRoute) 650.0 * 650.0 else 950.0 * 950.0
 
         data class Ranked(val b: OsmBuilding, val key: Double)
-        val picked = ArrayList<Ranked>(256)
+        val picked = ArrayList<Ranked>(600)
 
         for (b in buildings) {
             val mx = 0.5 * (b.minx + b.maxx)
@@ -510,7 +509,7 @@ object MvtDecoder {
         }
         if (picked.isEmpty()) return null
         picked.sortBy { it.key }
-        val limit = min(256, picked.size)
+        val limit = min(600, picked.size)
 
         val out = ByteArrayOutputStream(4096)
         fun u16(v: Int) { out.write(v and 0xFF); out.write((v ushr 8) and 0xFF) }
@@ -543,8 +542,8 @@ object MvtDecoder {
                 i16((b.pts[2 * k + 1].roundToInt() - oy).coerceIn(-32000, 32000))
             }
         }
-        val bytes = out.toByteArray()
-        return if (bytes.size <= 32 * 1024) bytes else null
+        val bytes = Building3DExtractor.compressZbld(out.toByteArray())
+        return if (bytes.size <= 64 * 1024) bytes else null
     }
 
     private fun distSqToRoute(px: Double, py: Double, routeXY: DoubleArray): Double {

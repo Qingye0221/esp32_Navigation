@@ -291,12 +291,15 @@ void saveMapZoomIfDue() {
 unsigned long navStarUntil = 0;
 
 // 圆屏端独立选路数据结构（支持多条候选路线在圆屏直接选择并启动导航）
+#define MAX_RP_PTS 24
 struct RoutePlanOption {
   char tag[24];
   int mins;
   char dist[16];
   int lights;
   int trafficStatus; // 0:畅通(绿), 1:缓行(黄), 2:拥堵(红)
+  uint8_t ptCount;
+  uint8_t pts[MAX_RP_PTS][2]; // 归一化路线形状点 [0..255]
 };
 #define MAX_ROUTE_PLAN_OPTS 3
 RoutePlanOption rpOpts[MAX_ROUTE_PLAN_OPTS];
